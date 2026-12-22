@@ -4,6 +4,8 @@
 #ifdef Q_OS_WIN32
 #include "SDL_compat.h"
 #include "touchpolicy.h"
+#include "kineticscroll.h"
+#include <map>
 #include "touchgestures.h"
 #include "touchdiagnostics.h"
 #ifndef NOMINMAX
@@ -21,7 +23,7 @@ class SdlInputHandler;
 class DesktopTouchController {
 public:
     DesktopTouchController(SdlInputHandler& input, SDL_Window* window, bool toolbar,
-                           bool trackpad, bool absoluteTouch, int width, int height);
+                           int scrollPercent, bool absoluteTouch, int width, int height);
     ~DesktopTouchController();
     bool valid() const { return m_Bar != nullptr; }
     bool finger(SDL_TouchFingerEvent* event);
@@ -31,7 +33,11 @@ public:
     void cancelGesture(const char* reason = "action");
     void physicalKey(short key, char action, char modifiers, char flags);
     void physicalMouse(int button, bool down);
-    void finishClick() { if (!m_LeftDown) clearOneShot(); }
+    void finishClick() { if (!m_MultiButton) clearOneShot(); }
+    int waitMillis() const {
+        if (m_Scroll.active() || m_Gestures.deciding()) return 8;
+        return m_Toolbar || m_MultiButton ? 100 : 1000;
+    }
 private:
     static void SDLCALL observeWindowsMessage(void*, void*, unsigned int, Uint64, Sint64);
     static LRESULT CALLBACK windowProc(HWND, UINT, WPARAM, LPARAM);
@@ -43,10 +49,9 @@ private:
     void key(unsigned key, DesktopTouch::KeyOwners::Owner owner, bool down, char flags = 0);
     char modifiers() const;
     void clearOneShot();
-    void gestureAction(DesktopTouch::DragPolicy::Action action);
     void position(float x, float y);
     void move(double dx, double dy);
-    void multiAction(DesktopTouch::TouchGestures::Output output);
+    void multiAction(DesktopTouch::TouchGestures::Output output, uint32_t now);
     bool ready() const;
     int hit(int x, int y) const;
     void logInputDiagnostics(bool force = false);
@@ -55,28 +60,22 @@ private:
     SDL_Window* m_Window;
     HWND m_Owner = nullptr;
     HWND m_Bar = nullptr;
-    bool m_Toolbar, m_Trackpad, m_AbsoluteTouch;
+    bool m_Toolbar, m_AbsoluteTouch;
     int m_StreamWidth, m_StreamHeight;
     DesktopTouch::KeyOwners m_Keys;
     std::array<char, 256> m_KeyFlags{};
     std::array<char, 256> m_KeyExtended{};
     std::array<int, 3> m_Modifiers{};
-    DesktopTouch::DragPolicy m_Drag;
+    DesktopTouch::KineticScroll m_Scroll;
+    uint32_t m_LastLayout = 0;
+    bool m_WasReady = false, m_LayoutDirty = true;
     DesktopTouch::TouchGestures m_Gestures;
     std::map<std::pair<SDL_TouchID, SDL_FingerID>, int> m_ContactIds;
     int m_NextContact = 0, m_MultiButton = 0;
-    bool m_DirectPending = false;
-    bool m_DirectMoved = false;
-    double m_WheelRemainder = 0;
     DesktopTouch::TouchGestures::Point m_MultiPosition{};
-    std::set<std::pair<SDL_TouchID, SDL_FingerID>> m_Fingers;
-    std::pair<SDL_TouchID, SDL_FingerID> m_Primary{};
-    bool m_Blocked = false, m_LeftDown = false, m_RightNext = false;
+    bool m_Blocked = false, m_RightNext = false, m_Braking = false;
     unsigned m_PhysicalButtons = 0;
     bool m_KeyboardFailed = false;
-    bool m_ChangingChord = false;
-    int m_TouchButton = 1;
-    float m_DownX = 0, m_DownY = 0;
     float m_RemX = 0, m_RemY = 0;
     bool m_Collapsed = true;
     double m_X = 0.02, m_Y = 0.02;
@@ -88,7 +87,7 @@ private:
     std::vector<int> m_Actions;
     // Bounded counters only: never record coordinates, typed text or device IDs.
     unsigned m_ReceivedDown = 0, m_ReceivedMotion = 0, m_ReceivedUp = 0;
-    unsigned m_RejectedDevice = 0, m_PenEvents = 0, m_DisabledEvents = 0;
+    unsigned m_RejectedDevice = 0, m_PenEvents = 0;
     unsigned m_MaxContacts = 0, m_Cancellations = 0;
     unsigned m_WheelOutputs = 0, m_DragOutputs = 0, m_RightOutputs = 0;
     unsigned m_DiagnosticLines = 0;

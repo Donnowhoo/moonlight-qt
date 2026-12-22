@@ -158,7 +158,8 @@ public:
 
     void pollDesktopTouch();
     bool desktopAbsoluteMouseMode() const { return m_AbsoluteMouseMode; }
-    bool hasDesktopTouch() const;
+    bool desktopReverseScroll() const { return m_ReverseScrollDirection; }
+    int desktopTouchWaitMillis() const;
     void finishDesktopTouchClick();
 #ifdef Q_OS_WIN32
     void writeDesktopTouchDiagnostic(const QString& message);
@@ -175,6 +176,7 @@ private:
     QString m_TouchDiagnosticPath;
     bool m_DesktopToolbarEnabled = false;
     bool m_DesktopTrackpadEnabled = false;
+    int m_DesktopScrollPercent = 100;
 #endif
     enum KeyCombo {
         KeyComboQuit,

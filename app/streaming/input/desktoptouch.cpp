@@ -26,9 +26,9 @@ constexpr int buttonCount = sizeof(labels) / sizeof(labels[0]);
 }
 
 DesktopTouchController::DesktopTouchController(SdlInputHandler& input, SDL_Window* window,
-        bool toolbar, bool trackpad, bool absoluteTouch, int width, int height)
-    : m_Input(input), m_Window(window), m_Toolbar(toolbar), m_Trackpad(trackpad),
-      m_AbsoluteTouch(absoluteTouch), m_StreamWidth(width), m_StreamHeight(height)
+        bool toolbar, int scrollPercent, bool absoluteTouch, int width, int height)
+    : m_Input(input), m_Window(window), m_Toolbar(toolbar),
+      m_AbsoluteTouch(absoluteTouch), m_StreamWidth(width), m_StreamHeight(height), m_Scroll(scrollPercent)
 {
     SDL_SysWMinfo info{};
     SDL_VERSION(&info.version);
@@ -85,7 +85,7 @@ void SDLCALL DesktopTouchController::observeWindowsMessage(void* userdata, void*
         unsigned int message, Uint64 wParam, Sint64 lParam)
 {
     auto self = static_cast<DesktopTouchController*>(userdata);
-    if (window != self->m_Owner) return; // Do not count contacts on the toolbar.
+    if (window != self->m_Owner || self->m_DiagnosticLines >= 64) return; // Do not count contacts on the toolbar.
     ++self->m_NativeMessages;
     if (message == WM_KILLFOCUS) self->m_NativeContacts.clear();
     if (message == WM_POINTERDOWN || message == WM_POINTERUP || message == WM_POINTERUPDATE) {
@@ -94,12 +94,13 @@ void SDLCALL DesktopTouchController::observeWindowsMessage(void* userdata, void*
     }
     if (message != WM_TOUCH) return;
     unsigned count = LOWORD(wParam);
-    std::vector<TOUCHINPUT> contacts(count);
-    if (!GetTouchInputInfo(reinterpret_cast<HTOUCHINPUT>(static_cast<intptr_t>(lParam)), count,
+    std::array<TOUCHINPUT, 16> contacts;
+    if (count > contacts.size() || !GetTouchInputInfo(reinterpret_cast<HTOUCHINPUT>(static_cast<intptr_t>(lParam)), count,
                           contacts.data(), sizeof(TOUCHINPUT))) {
         ++self->m_NativeReadErrors;
     }
-    else for (const auto& contact : contacts) {
+    else for (unsigned i = 0; i < count; ++i) {
+        const auto& contact = contacts[i];
         if (contact.dwFlags & TOUCHEVENTF_PEN) continue;
         auto id = std::make_pair(reinterpret_cast<uintptr_t>(contact.hSource), contact.dwID);
         if (contact.dwFlags & TOUCHEVENTF_DOWN) {
@@ -133,9 +134,9 @@ void DesktopTouchController::logInputDiagnostics(bool force)
     if (!force && (!m_DiagnosticDirty || m_DiagnosticLines >= 64 || uint32_t(now - m_LastDiagnostic) < 5000)) return;
     char summary[1024]{};
     SDL_snprintf(summary, sizeof(summary),
-        "Desktop touch input: down=%u motion=%u up=%u rejectedDevice=%u pen=%u disabled=%u maxContacts=%u "
+        "Desktop touch input: down=%u motion=%u up=%u rejectedDevice=%u pen=%u maxContacts=%u "
         "wheel=%u drag=%u right=%u cancelled=%u lastCancel=%s ready=%d blocked=%d physical=%u toolbarContact=%d",
-        m_ReceivedDown, m_ReceivedMotion, m_ReceivedUp, m_RejectedDevice, m_PenEvents, m_DisabledEvents,
+        m_ReceivedDown, m_ReceivedMotion, m_ReceivedUp, m_RejectedDevice, m_PenEvents,
         m_MaxContacts, m_WheelOutputs, m_DragOutputs, m_RightOutputs, m_Cancellations, m_LastCancelReason,
         int(ready()), int(m_Blocked), m_PhysicalButtons, int(m_PointerActive));
     m_Input.writeDesktopTouchDiagnostic(QString::fromUtf8(summary));
@@ -182,13 +183,14 @@ void DesktopTouchController::physicalKey(short code, char action, char mods, cha
     unsigned vk = static_cast<unsigned short>(code) & 0xFF;
     bool down = action == KEY_ACTION_DOWN;
     if (down && !ready()) return;
+    if (down && m_Scroll.active()) cancelGesture("physical-key");
     int change = m_Keys.set(vk, DesktopTouch::KeyOwners::Physical, down);
     if (down) {
         m_KeyFlags[vk] = flags;
         m_KeyExtended[vk] = mods & MODIFIER_EXTENDED;
     }
     if (change) LiSendKeyboardEvent2(code, action, mods | modifiers(), flags);
-    if (!down && !(vk >= 0xA0 && vk <= 0xA5) && !m_LeftDown) clearOneShot();
+    if (!down && !(vk >= 0xA0 && vk <= 0xA5) && !m_MultiButton) clearOneShot();
 }
 
 void DesktopTouchController::physicalMouse(int button, bool down)
@@ -209,46 +211,16 @@ void DesktopTouchController::clearOneShot()
     if (m_Bar) InvalidateRect(m_Bar, nullptr, FALSE);
 }
 
-void DesktopTouchController::gestureAction(DesktopTouch::DragPolicy::Action action)
-{
-    using D = DesktopTouch::DragPolicy;
-    if (action == D::Click || action == D::DoubleClick) {
-        int count = action == D::DoubleClick ? 2 : 1;
-        int button = m_RightNext ? BUTTON_RIGHT : BUTTON_LEFT;
-        m_RightNext = false;
-        for (int i = 0; i < count; i++) {
-            LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, button);
-            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, button);
-        }
-        clearOneShot();
-    }
-    else if (action == D::Press && !m_LeftDown) {
-        m_LeftDown = true;
-        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, m_TouchButton);
-    }
-    else if (action == D::Release && m_LeftDown) {
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, m_TouchButton);
-        m_LeftDown = false;
-        if (!m_ChangingChord) clearOneShot();
-    }
-    if (m_Bar) InvalidateRect(m_Bar, nullptr, FALSE);
-}
-
 void DesktopTouchController::cancelGesture(const char* reason)
 {
-    if (!m_Fingers.empty() || m_LeftDown || m_MultiButton || m_DirectPending || m_Drag.holding()) {
+    if (!m_ContactIds.empty() || m_MultiButton || m_Scroll.active()) {
         ++m_Cancellations;
         m_LastCancelReason = reason;
         m_DiagnosticDirty = true;
     }
-    m_Gestures.cancel([this](DesktopTouch::TouchGestures::Output o) { multiAction(o); });
-    m_DirectPending = false;
-    m_WheelRemainder = 0;
-    auto sink = [this](DesktopTouch::DragPolicy::Action a) { gestureAction(a); };
-    m_Drag.cancel(sink);
-    gestureAction(DesktopTouch::DragPolicy::Release);
-    // Ignore the remainder of all contacts already on the glass.
-    m_Blocked = !m_Fingers.empty();
+    m_Scroll.cancel();
+    m_Gestures.cancel([this](DesktopTouch::TouchGestures::Output o) { multiAction(o, 0); });
+    m_Blocked = !m_ContactIds.empty();
     m_RemX = m_RemY = 0;
     m_RightNext = false;
 }
@@ -256,10 +228,8 @@ void DesktopTouchController::cancelGesture(const char* reason)
 void DesktopTouchController::reset()
 {
     cancelGesture("reset-or-focus");
-    m_Fingers.clear();
     m_ContactIds.clear();
     m_NextContact = 0;
-    m_Gestures.reset([this](DesktopTouch::TouchGestures::Output o) { multiAction(o); });
     m_Blocked = false;
     m_PhysicalButtons = 0;
     for (unsigned code = 0; code < 256; code++) {
@@ -306,41 +276,59 @@ void DesktopTouchController::move(double dx, double dy)
     else LiSendMouseMoveEvent(mx, my);
 }
 
-void DesktopTouchController::multiAction(DesktopTouch::TouchGestures::Output output)
+void DesktopTouchController::multiAction(DesktopTouch::TouchGestures::Output output, uint32_t now)
 {
     using G = DesktopTouch::TouchGestures;
-    if (output.kind == G::Wheel) ++m_WheelOutputs;
-    if (output.kind == G::LeftDown || output.kind == G::MiddleDown) ++m_DragOutputs;
-    if (output.kind == G::RightClick) ++m_RightOutputs;
-    m_DiagnosticDirty = true;
-    if (m_AbsoluteTouch && (output.kind == G::LeftDown || output.kind == G::MiddleDown || output.kind == G::RightClick)) {
+    if (output.kind == G::Tap && m_Braking) return;
+    if (output.kind == G::Wheel) {
+        m_Scroll.sample(now, output.y, output.elapsed);
+        return;
+    }
+    if (output.kind == G::ScrollEnd) {
+        m_Scroll.release(now);
+        return;
+    }
+    // Queue actions until after the current contact transition. Toolbar actions
+    // may reset the controller, which must never occur inside the recognizer.
+    if ((output.kind == G::Copy || output.kind == G::Paste || output.kind == G::Undo ||
+         output.kind == G::SelectAll) && modifiers()) return;
+    switch (output.kind) {
+    case G::Keyboard: m_Actions.push_back(2); return;
+    case G::Copy: m_Actions.push_back(3); return;
+    case G::Paste: m_Actions.push_back(4); return;
+    case G::Undo: m_Actions.push_back(5); return;
+    case G::SelectAll: m_Actions.push_back(9); return;
+    default: break;
+    }
+    if (m_AbsoluteTouch && output.kind != G::Move && output.kind != G::LeftUp && output.kind != G::MiddleUp) {
         int w, h;
         SDL_GetWindowSize(m_Window, &w, &h);
         double dipScale = m_Cell / 56.0;
         m_MultiPosition = {output.x, output.y};
         position(float(output.x * dipScale / std::max(w, 1)), float(output.y * dipScale / std::max(h, 1)));
     }
+    if (output.kind == G::PointTo) {
+        if (m_AbsoluteTouch) return;
+        output = {G::Move, output.dx, output.dy};
+    }
     if (output.kind == G::LeftDown || output.kind == G::MiddleDown) {
+        ++m_DragOutputs;
+        m_RightNext = false;
         m_MultiButton = output.kind == G::LeftDown ? BUTTON_LEFT : BUTTON_MIDDLE;
         LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, m_MultiButton);
     }
     else if (output.kind == G::LeftUp || output.kind == G::MiddleUp) {
         if (m_MultiButton) LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, m_MultiButton);
         m_MultiButton = 0;
-        if (!m_ChangingChord) clearOneShot();
-    }
-    else if (output.kind == G::RightClick) {
-        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
         clearOneShot();
     }
-    else if (output.kind == G::Wheel) {
-        // Natural vertical scrolling, 100 client DIPs = one 120-unit wheel notch.
-        // Preserve fractions across events instead of quantizing to whole notches.
-        m_WheelRemainder += output.y * 1.2;
-        short amount = short(std::clamp(m_WheelRemainder, -32767.0, 32767.0));
-        m_WheelRemainder -= amount;
-        if (amount) LiSendHighResScrollEvent(amount);
+    else if (output.kind == G::Tap || output.kind == G::RightClick) {
+        int button = output.kind == G::RightClick || m_RightNext ? BUTTON_RIGHT : BUTTON_LEFT;
+        m_RightNext = false;
+        if (button == BUTTON_RIGHT) ++m_RightOutputs;
+        LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, button);
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, button);
+        clearOneShot();
     }
     else if (output.kind == G::Move) {
         int w, h;
@@ -356,10 +344,13 @@ void DesktopTouchController::multiAction(DesktopTouch::TouchGestures::Output out
                      float(m_MultiPosition.y * dipScale / std::max(h, 1)));
         }
         else {
-            move(output.x * dipScale * m_StreamWidth / std::max(w, 1),
-                 output.y * dipScale * m_StreamHeight / std::max(h, 1));
+            bool absoluteMouse = m_Input.desktopAbsoluteMouseMode();
+            move(output.x * dipScale * (absoluteMouse ? m_StreamWidth : 1280) / std::max(w, 1),
+                 output.y * dipScale * (absoluteMouse ? m_StreamHeight : 720) / std::max(h, 1));
         }
+        return;
     }
+    m_LayoutDirty = true;
     if (m_Bar) InvalidateRect(m_Bar, nullptr, FALSE);
 }
 
@@ -375,99 +366,40 @@ bool DesktopTouchController::finger(SDL_TouchFingerEvent* event)
         }
     }
 #endif
-    if (!(m_AbsoluteTouch ? m_Toolbar : m_Trackpad)) {
-        ++m_DisabledEvents;
-        return false;
-    }
     auto id = std::make_pair(event->touchId, event->fingerId);
-    auto sink = [this](DesktopTouch::DragPolicy::Action a) { gestureAction(a); };
-    auto multiSink = [this](DesktopTouch::TouchGestures::Output o) { multiAction(o); };
-    uint32_t now = SDL_GetTicks();
-    int w, h;
-    SDL_GetWindowSize(m_Window, &w, &h);
-    double dipScale = m_Cell / 56.0;
-    DesktopTouch::TouchGestures::Point point{event->x * w / dipScale, event->y * h / dipScale};
-    if (event->type == SDL_FINGERDOWN) {
-        if (m_Fingers.count(id)) return true;
-        m_Fingers.insert(id);
-        m_MaxContacts = std::max(m_MaxContacts, static_cast<unsigned>(m_Fingers.size()));
-        m_ContactIds[id] = ++m_NextContact;
-        m_ChangingChord = m_Fingers.size() > 1;
-        m_Gestures.down(m_ContactIds[id], point, now, multiSink);
-        m_ChangingChord = false;
-        if (!ready() || m_PhysicalButtons || m_PointerActive) {
-            const char* reason = !ready() ? "not-ready" : m_PhysicalButtons ? "physical-held" : "toolbar-contact";
-            if (GetForegroundWindow() == m_Owner && !m_Input.isCaptureActive())
-                m_Input.setCaptureActive(true); // First touch only restores capture, without a host click.
-            cancelGesture(reason);
-            return true;
-        }
-        if (m_Blocked) return true;
-        if (m_Gestures.multi) {
-            m_DirectPending = false;
-            m_ChangingChord = true;
-            m_Drag.cancel(sink);
-            sink(DesktopTouch::DragPolicy::Release);
-            m_ChangingChord = false;
+    const bool down = event->type == SDL_FINGERDOWN;
+    if (down) {
+        if (m_ContactIds.empty()) m_Braking = m_Scroll.coasting();
+        m_Scroll.cancel();
+        if (m_ContactIds.empty()) {
+            m_NextContact = 0;
             m_RemX = m_RemY = 0;
-            return true;
         }
-        m_Primary = id;
-        m_DirectMoved = false;
-        m_DownX = event->x;
-        m_DownY = event->y;
-        m_RemX = m_RemY = 0;
-        if (m_AbsoluteTouch) {
-            m_TouchButton = m_RightNext ? BUTTON_RIGHT : BUTTON_LEFT;
-            m_RightNext = false;
-            m_DirectPending = true; // Stationary contact never clicks before lift or meaningful motion.
-        }
-        else {
-            m_TouchButton = BUTTON_LEFT;
-            m_Drag.down(now, sink);
+        if (!m_ContactIds.emplace(id, ++m_NextContact).second) return true;
+        m_MaxContacts = std::max(m_MaxContacts, static_cast<unsigned>(m_ContactIds.size()));
+        if (!ready() || m_PhysicalButtons || m_PointerActive || m_ContactIds.size() > 3) {
+            if (GetForegroundWindow() == m_Owner && !m_Input.isCaptureActive())
+                m_Input.setCaptureActive(true); // Recapture without an unintended click.
+            cancelGesture("unavailable-or-extra-contact");
         }
     }
-    else if (!m_Blocked && ready() && m_ContactIds.count(id) && m_Gestures.multi) {
-        if (event->type == SDL_FINGERUP) m_Gestures.up(m_ContactIds[id], point, now, multiSink);
-        else m_Gestures.motion(m_ContactIds[id], point, now, multiSink);
-    }
-    else if (!m_Blocked && ready() && id == m_Primary && m_Fingers.count(id)) {
-        if (event->type == SDL_FINGERMOTION) m_Gestures.motion(m_ContactIds[id], point, now, multiSink);
-        if (m_AbsoluteTouch) {
-            m_DirectMoved |= std::hypot((event->x - m_DownX) * w / dipScale,
-                                       (event->y - m_DownY) * h / dipScale) >= 8;
-            if (m_DirectPending && m_DirectMoved && event->type == SDL_FINGERMOTION) {
-                position(m_DownX, m_DownY);
-                sink(DesktopTouch::DragPolicy::Press);
-                m_DirectPending = false;
-            }
-            if (!m_DirectPending) position(event->x, event->y);
-            if (event->type == SDL_FINGERUP) {
-                if (m_DirectPending) {
-                    position(event->x, event->y);
-                    sink(DesktopTouch::DragPolicy::Press);
-                    m_DirectPending = false;
-                }
-                sink(DesktopTouch::DragPolicy::Release);
-            }
-        }
-        else {
-            float dx = event->x - m_DownX, dy = event->y - m_DownY;
-            m_Drag.motion(dx * dx + dy * dy > 0.0001f, sink);
-            if (event->type == SDL_FINGERMOTION) {
-                move(event->dx * m_StreamWidth, event->dy * m_StreamHeight);
-            }
-            if (event->type == SDL_FINGERUP) m_Drag.up(now, sink);
-        }
+    auto it = m_ContactIds.find(id);
+    if (it == m_ContactIds.end()) return true;
+    if (!m_Blocked && !ready()) cancelGesture("lost-focus");
+    if (!m_Blocked) {
+        uint32_t now = event->timestamp ? event->timestamp : SDL_GetTicks();
+        int w, h;
+        SDL_GetWindowSize(m_Window, &w, &h);
+        double scale = m_Cell / 56.0;
+        DesktopTouch::TouchGestures::Point point{event->x * w / scale, event->y * h / scale};
+        auto sink = [this, now](DesktopTouch::TouchGestures::Output o) { multiAction(o, now); };
+        if (down) m_Gestures.down(it->second, point, now, sink);
+        else if (event->type == SDL_FINGERUP) m_Gestures.up(it->second, point, now, sink);
+        else m_Gestures.motion(it->second, point, now, sink);
     }
     if (event->type == SDL_FINGERUP) {
-        if (m_ContactIds.count(id)) m_Gestures.up(m_ContactIds[id], point, now, multiSink);
-        m_ContactIds.erase(id);
-        m_Fingers.erase(id);
-        if (m_Fingers.empty()) {
-            m_Blocked = false;
-            m_WheelRemainder = 0;
-        }
+        m_ContactIds.erase(it);
+        if (m_ContactIds.empty()) m_Blocked = false;
     }
     return true;
 }
@@ -475,22 +407,40 @@ bool DesktopTouchController::finger(SDL_TouchFingerEvent* event)
 void DesktopTouchController::tick()
 {
     logInputDiagnostics();
-    if (!ready()) {
-        reset();
+    const auto now = SDL_GetTicks();
+    bool available = ready();
+    if (m_WasReady != available) {
+        m_WasReady = available;
+        m_LayoutDirty = true;
+        if (!available) reset();
+    }
+    if (available) {
+        // Process already queued contacts before a deadline or coasting frame.
+        bool pendingTouch = (m_Gestures.deciding() || m_Scroll.active()) &&
+                            SDL_HasEvents(SDL_FINGERDOWN, SDL_FINGERMOTION);
+        if (m_Gestures.deciding() && !pendingTouch) {
+            m_Gestures.tick(now, [this, now](DesktopTouch::TouchGestures::Output o) { multiAction(o, now); });
+        }
+        if (m_Scroll.active() && (!pendingTouch || !m_Scroll.coasting())) {
+            short amount = m_Scroll.tick(now);
+            if (amount) {
+                ++m_WheelOutputs;
+                m_DiagnosticDirty = true;
+                LiSendHighResScrollEvent(m_Input.desktopReverseScroll() ? short(-amount) : amount);
+            }
+        }
+        if (!m_Actions.empty()) {
+            auto actions = std::move(m_Actions);
+            m_Actions.clear();
+            for (int index : actions) if (ready()) action(index);
+        }
+    }
+    // Avoid querying monitor geometry and DPI on every video or mouse event.
+    if (m_LayoutDirty || uint32_t(now - m_LastLayout) >= 200) {
+        m_LayoutDirty = false;
+        m_LastLayout = now;
         layout();
-        return;
     }
-    auto now = SDL_GetTicks();
-    m_Gestures.tick(now, [this](DesktopTouch::TouchGestures::Output o) { multiAction(o); });
-    if (!m_Gestures.multi && !m_Blocked) {
-        m_Drag.tick(now, [this](DesktopTouch::DragPolicy::Action a) { gestureAction(a); });
-    }
-    auto actions = std::move(m_Actions);
-    m_Actions.clear();
-    for (int index : actions) {
-        if (ready()) action(index);
-    }
-    layout();
 }
 
 void DesktopTouchController::action(int index)
@@ -503,7 +453,7 @@ void DesktopTouchController::action(int index)
         if (!path.empty()) ShellExecuteW(m_Owner, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         return;
     }
-    if (!m_Toolbar) { cancelGesture(); return; }
+    if (!m_Toolbar && index == 1) { reset(); return; }
     if (index == 1) {
         m_Collapsed = !m_Collapsed;
         QSettings().setValue("desktoptouch/collapsed", m_Collapsed);
@@ -513,7 +463,6 @@ void DesktopTouchController::action(int index)
     if (index == 23) {
         reset();
         m_AbsoluteTouch = !m_AbsoluteTouch;
-        m_Trackpad = true; // Explicit touch-only switch enables the enhanced path for this session.
         InvalidateRect(m_Bar, nullptr, FALSE);
         return;
     }
@@ -602,8 +551,9 @@ void DesktopTouchController::layout()
         SetWindowPos(m_Bar, HWND_TOP, x, y, width, height, SWP_NOACTIVATE);
         InvalidateRect(m_Bar, nullptr, FALSE);
     }
-    ShowWindow(m_Bar, (m_Toolbar || m_Drag.holding() || m_MultiButton) && GetForegroundWindow() == m_Owner && !IsIconic(m_Owner)
-               ? SW_SHOWNOACTIVATE : SW_HIDE);
+    bool visible = (m_Toolbar || m_MultiButton) && GetForegroundWindow() == m_Owner && !IsIconic(m_Owner);
+    if (visible != (IsWindowVisible(m_Bar) != FALSE))
+        ShowWindow(m_Bar, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
 }
 
 void DesktopTouchController::savePosition()
@@ -634,6 +584,7 @@ void DesktopTouchController::pointer(int phase, int x, int y)
     if (phase == 0) {
         if (GetForegroundWindow() != m_Owner || m_PointerActive) return;
         if (!m_Input.isCaptureActive()) m_Input.setCaptureActive(true);
+        m_Scroll.cancel();
         m_PointerActive = true;
         m_PointerMoved = false;
         m_Pressed = hit(x, y);
@@ -658,7 +609,7 @@ void DesktopTouchController::pointer(int phase, int x, int y)
             m_Pressed = -1;
             m_PointerActive = false;
             if (pressed == 0) {
-                if (!m_PointerMoved && (m_Drag.holding() || m_MultiButton)) m_Actions.push_back(24);
+                if (!m_PointerMoved && m_MultiButton) m_Actions.push_back(24);
                 else savePosition();
             }
             else if (!m_PointerMoved && pressed >= 0 && pressed == hit(x, y)) m_Actions.push_back(pressed);
@@ -694,7 +645,6 @@ void DesktopTouchController::paint()
         if (i == 25 && m_Input.desktopTouchDiagnosticPath().isEmpty()) label = L"\ub85c\uadf8 \uc0dd\uc131\n\uc2e4\ud328";
         if (i == 0 && m_MultiButton) label = m_MultiButton == BUTTON_MIDDLE ? L"\uac00\uc6b4\ub370\n\ub04c\uae30" : L"\uc67c\ucabd\n\ub04c\uae30";
         if (i == 2 && m_KeyboardFailed) label = L"OSK\nError";
-        if (i == 0 && m_Drag.holding()) label = L"\ub04c\uae30 \uc911\n\uc774\ub3d9";
         if (!m_Toolbar && i == 1) label = L"\uc804\uccb4 \ud574\uc81c";
         else if (i == 1 && !m_Collapsed) label = L"\uc811\uae30";
         if (i == 1 && (m_Modifiers[0] || m_Modifiers[1] || m_Modifiers[2])) label += L"\n\uc218\uc815\ud0a4 \ucf2c";

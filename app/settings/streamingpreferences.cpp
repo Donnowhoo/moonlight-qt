@@ -155,6 +155,7 @@ void StreamingPreferences::reload()
     spanAllDisplays = settings.value(SER_SPANALLDISPLAYS, false).toBool();
     desktopTouchToolbar = settings.value("desktoptouchtoolbar", false).toBool();
     desktopTouchDrag = settings.value("desktoptouchdrag", false).toBool();
+    desktopScrollPercent = qBound(50, settings.value("desktopscrollpercent", 100).toInt(), 200);
     enableHdr = settings.value(SER_HDR, false).toBool();
     captureSysKeysMode = static_cast<CaptureSysKeysMode>(settings.value(SER_CAPTURESYSKEYS,
                                                          static_cast<int>(CaptureSysKeysMode::CSK_OFF)).toInt());
@@ -369,6 +370,7 @@ void StreamingPreferences::save()
     settings.setValue(SER_SPANALLDISPLAYS, spanAllDisplays);
     settings.setValue("desktoptouchtoolbar", desktopTouchToolbar);
     settings.setValue("desktoptouchdrag", desktopTouchDrag);
+    settings.setValue("desktopscrollpercent", desktopScrollPercent);
 }
 
 int StreamingPreferences::getDefaultBitrate(int width, int height, int fps, bool yuv444)

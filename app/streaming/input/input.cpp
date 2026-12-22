@@ -40,6 +40,7 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
 #ifdef Q_OS_WIN32
     m_DesktopToolbarEnabled = prefs.desktopTouchToolbar;
     m_DesktopTrackpadEnabled = prefs.desktopTouchDrag;
+    m_DesktopScrollPercent = prefs.desktopScrollPercent;
 #endif
     if (!WMUtils::isRunningDesktopEnvironment()) {
         m_CaptureSystemKeysMode = StreamingPreferences::CSK_ALWAYS;
@@ -290,7 +291,7 @@ void SdlInputHandler::setWindow(SDL_Window *window)
         .arg(QCoreApplication::applicationVersion()).arg(m_DesktopToolbarEnabled).arg(m_DesktopTrackpadEnabled).arg(m_AbsoluteTouchMode));
     if (m_DesktopToolbarEnabled || m_DesktopTrackpadEnabled) {
         m_DesktopTouch = new DesktopTouchController(*this, window, m_DesktopToolbarEnabled,
-            m_DesktopTrackpadEnabled, m_AbsoluteTouchMode, m_StreamWidth, m_StreamHeight);
+            m_DesktopScrollPercent, m_AbsoluteTouchMode, m_StreamWidth, m_StreamHeight);
         if (!m_DesktopTouch->valid()) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "Desktop touch bar creation failed; using original input");
             delete m_DesktopTouch;
@@ -308,13 +309,12 @@ void SdlInputHandler::writeDesktopTouchDiagnostic(const QString& message)
 }
 #endif
 
-bool SdlInputHandler::hasDesktopTouch() const
+int SdlInputHandler::desktopTouchWaitMillis() const
 {
 #ifdef Q_OS_WIN32
-    return m_DesktopTouch != nullptr;
-#else
-    return false;
+    if (m_DesktopTouch) return m_DesktopTouch->waitMillis();
 #endif
+    return 1000;
 }
 
 void SdlInputHandler::pollDesktopTouch()

@@ -158,6 +158,7 @@ public:
     Q_PROPERTY(bool spanAllDisplays MEMBER spanAllDisplays NOTIFY spanAllDisplaysChanged)
     Q_PROPERTY(bool desktopTouchToolbar MEMBER desktopTouchToolbar NOTIFY desktopTouchToolbarChanged)
     Q_PROPERTY(bool desktopTouchDrag MEMBER desktopTouchDrag NOTIFY desktopTouchDragChanged)
+    Q_PROPERTY(int desktopScrollPercent MEMBER desktopScrollPercent NOTIFY desktopScrollPercentChanged)
     Q_PROPERTY(CaptureSysKeysMode captureSysKeysMode MEMBER captureSysKeysMode NOTIFY captureSysKeysModeChanged)
     Q_PROPERTY(Language language MEMBER language NOTIFY languageChanged);
 
@@ -194,6 +195,7 @@ public:
     bool spanAllDisplays;
     bool desktopTouchToolbar;
     bool desktopTouchDrag;
+    int desktopScrollPercent;
     int packetSize;
     AudioConfig audioConfig;
     VideoCodecConfig videoCodecConfig;
@@ -245,6 +247,7 @@ signals:
     void spanAllDisplaysChanged();
     void desktopTouchToolbarChanged();
     void desktopTouchDragChanged();
+    void desktopScrollPercentChanged();
     void languageChanged();
     void rendererSelectionChanged();
 

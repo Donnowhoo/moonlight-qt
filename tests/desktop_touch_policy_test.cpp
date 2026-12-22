@@ -4,9 +4,199 @@
 #include <iostream>
 #include <vector>
 
-using D = DesktopTouch::DragPolicy;
+#include "../app/streaming/input/kineticscroll.h"
 using G = DesktopTouch::TouchGestures;
 using K = DesktopTouch::KeyOwners;
+
+struct Trace {
+    G g;
+    std::vector<G::Output> out;
+    auto sink() { return [this](G::Output o) { out.push_back(o); }; }
+    void down(int i, double x, double y, uint32_t t) { g.down(i, {x, y}, t, sink()); }
+    void move(int i, double x, double y, uint32_t t) { g.motion(i, {x, y}, t, sink()); }
+    void up(int i, double x, double y, uint32_t t) { g.up(i, {x, y}, t, sink()); }
+    void tick(uint32_t t) { g.tick(t, sink()); }
+    void expect(std::initializer_list<G::Kind> events) {
+        assert(out.size() == events.size());
+        size_t i = 0;
+        for (auto kind : events) assert(out[i++].kind == kind);
+    }
+    void pair(uint32_t time = 10) { down(9, 0, 0, 0); down(2, 100, 0, time); }
+    void triple() { pair(); down(3, 200, 0, 20); }
+};
+
+int gestureTests()
+{
+    int tests = 0;
+    {
+        Trace a;
+        a.down(1, 0, 0, 0); a.up(1, 8, 0, 250);
+        a.down(1, 0, 0, 300); a.up(1, 0, 0, 551);
+        a.down(1, 0, 0, 600); a.move(1, 4, 7, 630); a.up(1, 0, 0, 650);
+        a.expect({G::Tap, G::PointTo}); ++tests;
+    }
+    for (bool reverse : {false, true}) {
+        int anchor = reverse ? 30 : 1;
+        Trace a;
+        a.down(anchor, 0, 0, 0); a.move(anchor, 40, 0, 20);
+        a.down(2, 100, 0, 40);
+        for (int i = 0; i < 20; ++i) a.move(2, 100 + i % 5, 2, 41 + i);
+        a.up(2, 103, 2, 80);
+        a.expect({G::PointTo, G::RightClick}); assert(a.out.back().x == 40);
+        a.down(7, 150, 5, 82); a.move(7, 150, 25, 90);
+        a.expect({G::PointTo, G::RightClick, G::LeftDown, G::Move});
+        assert(a.out[2].x == 40 && a.out[3].y == 20);
+        a.up(7, 150, 25, 91); a.move(anchor, 41, 1, 130); a.tick(10000);
+        a.down(5, 900, 500, 10001); a.move(5, 904, 501, 10010); a.up(5, 904, 501, 10012);
+        a.down(8, 5, 400, 10020); a.move(8, 20, 405, 10031);
+        assert(a.out.back().x == 15 && a.out.back().y == 5);
+        a.up(anchor, 41, 1, 10040); a.move(8, 20, 480, 10050); a.up(8, 20, 480, 10060);
+        a.expect({G::PointTo, G::RightClick, G::LeftDown, G::Move, G::Move, G::LeftUp}); ++tests;
+    }
+    {
+        Trace a;
+        a.pair(); a.up(9, 0, 0, 20); a.up(2, 100, 0, 30); a.expect({}); ++tests;
+        a.pair(); a.move(2, 106, 6, 20); a.move(2, 100, 0, 22); a.up(2, 100, 0, 23);
+        a.down(4, 50, 20, 24); a.up(4, 50, 100, 25); a.expect({}); ++tests;
+        a.down(5, 50, 20, 30); a.up(5, 51, 22, 31); a.up(9, 0, 0, 32);
+        a.expect({G::RightClick}); ++tests;
+    }
+    {
+        Trace a;
+        a.pair(3000); a.tick(4300); a.up(2, 100, 0, 4301); a.up(9, 0, 0, 4320);
+        a.expect({G::RightClick}); ++tests;
+        a.pair(); a.move(2, 100, 14, 30); a.up(2, 100, 80, 31);
+        a.g.cancel(a.sink()); a.g.cancel(a.sink());
+        a.expect({G::RightClick, G::LeftDown, G::Move, G::LeftUp});
+        assert(a.out[2].y == 14); ++tests;
+    }
+    for (int sign : {-1, 1}) {
+        Trace a;
+        a.pair(150); a.tick(1000); a.move(2, 100, sign * 18, 1100);
+        a.tick(1189); a.expect({}); a.move(9, 0, sign * 12, 1190);
+        a.move(9, 0, sign * 12.2, 1192);
+        a.up(2, 100, sign * 28, 1195); a.move(9, 0, 155, 1198); a.up(9, 0, 155, 1200);
+        a.expect({G::Wheel, G::Wheel, G::ScrollEnd});
+        assert(a.out[0].y == sign * 15 && std::abs(a.out[1].y - sign * 0.1) < 1e-6); ++tests;
+    }
+    {
+        Trace a;
+        a.pair(151); a.move(9, 0, 24, 180); a.move(2, 100, 24, 181);
+        a.up(9, 0, 24, 200); a.up(2, 100, 24, 210); a.expect({}); ++tests;
+        a.pair(); a.move(9, 0, 24, 20); a.move(2, 100, -24, 22); a.tick(200);
+        a.up(2, 100, 0, 300); a.up(9, 0, 0, 301); a.expect({}); ++tests;
+        a.pair(); a.move(2, 100, 18, 50); a.g.cancel(a.sink()); a.tick(300); a.expect({}); ++tests;
+        a.down(9, 0, 0, UINT32_MAX-90); a.down(2, 100, 0, UINT32_MAX-60);
+        a.move(2, 100, 12, UINT32_MAX-50); a.tick(38); a.expect({}); a.tick(39);
+        a.up(2, 100, 12, 40); a.up(9, 0, 0, 50);
+        a.expect({G::LeftDown, G::Move, G::LeftUp}); ++tests;
+    }
+    for (int phase = 0; phase < 4; ++phase) {
+        Trace a;
+        a.pair(); a.move(2, 120, 0, 12);
+        if (phase > 0) a.up(2, 120, 0, 13);
+        if (phase > 1) a.down(3, 520, 10, 20);
+        if (phase > 2) a.move(3, 521, 20, 25);
+        a.g.cancel(a.sink()); a.g.cancel(a.sink()); a.tick(5000);
+        if (phase == 3) a.expect({G::LeftDown, G::Move, G::Move, G::LeftUp});
+        else a.expect({G::LeftDown, G::Move, G::LeftUp});
+        ++tests;
+    }
+    {
+        Trace a;
+        a.pair(); a.move(2, 120, 0, 15); a.down(3, 200, 0, 20);
+        a.move(9, 0, 40, 45); a.move(2, 120, 3, 55);
+        assert(a.out.back().kind == G::Move && a.out.back().y == 1);
+        a.up(3, 200, 0, 60); a.g.cancel(a.sink());
+        a.expect({G::LeftDown, G::Move, G::LeftUp, G::MiddleDown, G::Move, G::Move, G::MiddleUp}); ++tests;
+        a.out.clear(); a.triple(); a.up(9, 0, 0, 30); a.up(2, 100, 0, 40); a.up(3, 200, 0, 50);
+        a.expect({G::Keyboard}); ++tests;
+        a.out.clear(); a.triple(); a.down(4, 0, 0, 30);
+        for (int i : {4, 2, 3, 9}) a.up(i, 0, 0, 100);
+        a.expect({}); ++tests;
+    }
+    for (auto kind : {G::Copy, G::Paste, G::SelectAll, G::Undo}) {
+        Trace a;
+        a.triple();
+        int x = kind == G::Copy ? -60 : kind == G::Paste ? 60 : 0;
+        int y = kind == G::SelectAll ? -60 : kind == G::Undo ? 60 : 0;
+        a.move(9, x, y, 430); a.move(2, 100 + x, y, 432); a.move(3, 200 + x, y, 434);
+        a.expect({}); a.up(3, 200 + x, y, 450); a.up(9, x, y, 470); a.up(2, 100 + x, y, 490);
+        a.expect({kind}); ++tests;
+    }
+    for (int failure = 0; failure < 5; ++failure) {
+        Trace a;
+        a.triple();
+        int x = failure == 1 ? 30 : 75, y = failure == 2 ? 75 : 0;
+        a.move(9, x, y, 450); a.move(2, 100 + x, y, 451);
+        if (failure != 0) a.move(3, 200 + x, y, 452);
+        if (failure == 3) a.g.cancel(a.sink());
+        if (failure == 4) a.down(4, 12, 12, 455);
+        a.up(9, x, y, 460); a.up(2, 100 + x, y, 470); a.up(3, 200 + x, y, 480);
+        a.expect({}); ++tests;
+    }
+    return tests;
+}
+
+int scrollTests()
+{
+    using Scroll = DesktopTouch::KineticScroll;
+    int tests = 0;
+    auto swipe = [](int sign, unsigned step, int sensitivity, uint32_t time, unsigned pause,
+                    unsigned frame, int& tail) {
+        Scroll s(sensitivity);
+        int total = 0;
+        for (int i = 0; i < 12; ++i) {
+            time += step;
+            s.sample(time, 4 * sign, step);
+            s.sample(time, 4 * sign, 0);
+            total += s.tick(time);
+        }
+        time += pause;
+        s.release(time);
+        total += s.tick(time);
+        tail = 0;
+        for (unsigned i = 0; i < 150; ++i) {
+            time += frame;
+            int delta = s.tick(time);
+            assert(delta * sign >= 0 && std::abs(delta) <= 480);
+            tail += delta;
+        }
+        assert(!s.active() && s.tick(time + 10000) == 0);
+        return total + tail;
+    };
+    int tail = 0;
+    int slow = swipe(1, 64, 100, 0, 0, 16, tail);
+    assert(tail == 0 && slow >= 240 && slow <= 260); ++tests;
+    int medium = swipe(1, 24, 100, 0, 0, 16, tail);
+    assert(tail > 0 && medium > slow); ++tests;
+    int fast = swipe(1, 8, 100, 0, 0, 16, tail);
+    assert(fast > medium && tail > 120); ++tests;
+    assert(std::abs(swipe(1, 8, 100, UINT32_MAX - 65, 0, 8, tail) - fast) <= 2); ++tests;
+    assert(swipe(-1, 8, 100, 0, 0, 16, tail) == -fast); ++tests;
+    assert(std::abs(swipe(1, 8, 50, 0, 0, 16, tail) * 2 - fast) <= 2); ++tests;
+    assert(std::abs(swipe(1, 8, 200, 0, 0, 16, tail) - fast * 2) <= 2); ++tests;
+    assert(swipe(1, 8, 100, 0, 120, 16, tail) < fast && tail == 0); ++tests;
+    Scroll s(100);
+    s.sample(10, 40, 20); s.release(15); s.tick(16); assert(s.active() && s.coasting());
+    s.cancel(); assert(!s.active() && s.tick(40) == 0); ++tests;
+    s.sample(50, 20, 10); s.tick(60); s.sample(70, -20, 20); s.release(70);
+    assert(s.tick(80) < 0); assert(s.tick(600) == 0 && !s.active()); ++tests;
+    int packets = 0;
+    for (unsigned i = 0; i < 1000; ++i) {
+        s.sample(1000 + i, 0.2, 1);
+        if (s.tick(1000 + i)) ++packets;
+    }
+    assert(packets <= 125 && packets >= 100); ++tests;
+    s.cancel();
+    int total = 0;
+    for (unsigned i = 1; i <= 100; ++i) {
+        s.sample(i * 16, 0.04, 16);
+        total += s.tick(i * 16);
+    }
+    assert(total >= 9 && total <= 11); ++tests;
+    return tests;
+}
 
 int main()
 {
@@ -21,62 +211,6 @@ int main()
         assert(!DesktopTouch::isPointerPromotedMouse(0));
         assert(!DesktopTouch::isPointerPromotedMouse(0x12345678));
         ++tests;
-    }
-    {
-        D d; std::vector<D::Action> out;
-        auto sink = [&](D::Action a) { out.push_back(a); };
-        d.down(0, sink); d.up(50, sink); d.tick(229, sink);
-        assert(out.empty()); d.tick(230, sink); d.tick(1000, sink);
-        assert((out == std::vector<D::Action>{D::Click})); ++tests;
-    }
-    {
-        D d; std::vector<D::Action> out;
-        auto sink = [&](D::Action a) { out.push_back(a); };
-        d.down(0, sink); d.up(40, sink); d.down(100, sink); d.tick(500, sink);
-        assert(out.empty()); d.up(200, sink);
-        assert((out == std::vector<D::Action>{D::DoubleClick})); ++tests;
-    }
-    {
-        D d; std::vector<D::Action> out;
-        auto sink = [&](D::Action a) { out.push_back(a); };
-        d.down(0, sink); d.up(40, sink); d.down(100, sink); d.motion(true, sink);
-        assert(d.state == D::Dragging); d.down(101, sink); // duplicate must retain ownership
-        assert(d.state == D::Dragging); d.up(200, sink);
-        assert(d.state == D::Idle);
-        assert((out == std::vector<D::Action>{D::Press, D::Release}));
-        d.down(300, sink); d.motion(true, sink); d.up(400, sink);
-        assert(d.state == D::Idle); d.tick(5400, sink); d.cancel(sink);
-        assert((out == std::vector<D::Action>{D::Press, D::Release})); ++tests;
-    }
-    {
-        D d; std::vector<D::Action> out;
-        auto sink = [&](D::Action a) { out.push_back(a); };
-        d.down(0, sink); d.tick(649, sink); assert(out.empty()); d.tick(650, sink);
-        d.up(700, sink); assert(d.state == D::Idle);
-        d.tick(6000, sink);
-        assert((out == std::vector<D::Action>{D::Press, D::Release})); ++tests;
-    }
-    for (int phase = 0; phase < 4; phase++) {
-        D d; std::vector<D::Action> out;
-        auto sink = [&](D::Action a) { out.push_back(a); };
-        d.down(0, sink);
-        if (phase == 1) d.up(10, sink);
-        if (phase >= 2) d.tick(650, sink);
-        if (phase == 3) d.up(700, sink);
-        d.cancel(sink); d.cancel(sink); d.tick(10000, sink);
-        assert(out.size() == (phase >= 2 ? 2u : 0u)); ++tests;
-    }
-    {
-        D d; int clicks = 0;
-        auto sink = [&](D::Action a) { if (a == D::Click) clicks++; };
-        d.down(UINT32_MAX - 100, sink); d.up(UINT32_MAX - 50, sink); d.tick(129, sink);
-        assert(clicks == 1); ++tests;
-    }
-    {
-        D d; int actions = 0;
-        auto sink = [&](D::Action) { actions++; };
-        d.down(0, sink); d.motion(true, sink); d.tick(1000, sink); d.up(1100, sink);
-        assert(actions == 0); ++tests;
     }
     // Both acquisition orders, each release order, all toolbar modifier VKs.
     for (unsigned vk : {0xA0, 0xA2, 0xA4}) {
@@ -96,97 +230,7 @@ int main()
             }
         }
     }
-    for (bool reverse : {false, true}) {
-        G g; std::vector<G::Output> out;
-        auto sink = [&](G::Output o) { out.push_back(o); };
-        int anchor = reverse ? 2 : 1, mover = reverse ? 1 : 2;
-        g.down(anchor, {0, 0}, 0, sink); g.down(mover, {100, 0}, 10, sink);
-        g.motion(mover, {120, 0}, 110, sink);
-        assert(out.empty()); g.tick(150, sink);
-        assert(g.state == G::AnchorDrag && out.size() == 1 && out[0].kind == G::LeftDown);
-        assert(out[0].x == 100 && out[0].y == 0);
-        g.motion(mover, {125, 2}, 160, sink);
-        assert(out.back().kind == G::Move && out.back().x == 5 && out.back().y == 2);
-        g.up(anchor, {0, 0}, 170, sink); assert(out.back().kind == G::LeftUp);
-        auto size = out.size(); g.motion(mover, {140, 2}, 180, sink);
-        g.up(mover, {140, 2}, 190, sink); g.cancel(sink);
-        assert(out.size() == size); ++tests;
-    }
-    {
-        G g; std::vector<G::Output> out;
-        auto sink = [&](G::Output o) { out.push_back(o); };
-        g.down(1, {0, 0}, 0, sink); g.down(2, {100, 0}, 10, sink);
-        g.motion(1, {0, 10}, 50, sink); g.motion(2, {100, 10}, 60, sink);
-        assert(out.size() == 1); g.motion(1, {0, 11}, 110, sink);
-        assert(g.state == G::Scroll && out[0].kind == G::Wheel);
-        g.motion(2, {100, 10.2}, 120, sink);
-        assert(std::abs(out.back().y - 0.1) < 0.00001);
-        g.up(1, {0, 11}, 150, sink); auto size = out.size();
-        g.down(3, {100, 10}, 160, sink); g.up(3, {100, 10}, 170, sink);
-        assert(out.size() == size); ++tests;
-    }
-    for (bool reverse : {false, true}) {
-        G g; std::vector<G::Output> out;
-        auto sink = [&](G::Output o) { out.push_back(o); };
-        int anchor = reverse ? 9 : 1, tap = reverse ? 1 : 9;
-        g.down(anchor, {0, 0}, 0, sink); g.down(tap, {100, 0}, 20, sink);
-        g.up(tap, {100, 0}, 80, sink); assert(g.state == G::WaitTap);
-        g.down(tap + 10, {101, 1}, 150, sink); g.up(tap + 10, {101, 1}, 210, sink);
-        assert(out.size() == 1 && out[0].kind == G::RightClick);
-        g.motion(anchor, {0, 100}, 230, sink); g.up(anchor, {0, 100}, 250, sink);
-        assert(out.size() == 1); ++tests;
-    }
-    for (int failure = 0; failure < 4; failure++) {
-        G g; std::vector<G::Output> out;
-        auto sink = [&](G::Output o) { out.push_back(o); };
-        g.down(1, {0, 0}, 0, sink); g.down(2, {100, 0}, 10, sink);
-        g.up(2, {100, 0}, 50, sink);
-        if (failure == 0) g.motion(1, {9, 0}, 60, sink);
-        g.down(3, {failure == 1 ? 125.0 : 100.0, 0}, failure == 2 ? 400 : 100, sink);
-        if (failure == 3) g.motion(3, {109, 0}, 110, sink);
-        g.up(3, {100, 0}, failure == 2 ? 420 : 150, sink);
-        assert(out.empty()); ++tests;
-    }
-    for (bool fromDrag : {false, true}) {
-        G g; std::vector<G::Output> out;
-        auto sink = [&](G::Output o) { out.push_back(o); };
-        g.down(1, {0, 0}, 0, sink); g.down(2, {100, 0}, 10, sink);
-        if (fromDrag) { g.motion(2, {120, 0}, 110, sink); g.tick(150, sink); }
-        g.down(3, {200, 0}, 160, sink);
-        if (fromDrag) assert(out.back().kind == G::LeftUp);
-        auto size = out.size(); g.up(3, {200, 0}, 200, sink);
-        assert(out.size() == size); // Stationary triple is a no-op, never middle click or keyboard.
-        ++tests;
-    }
-    for (bool cancel : {false, true}) {
-        G g; std::vector<G::Output> out;
-        auto sink = [&](G::Output o) { out.push_back(o); };
-        g.down(1, {0, 0}, 0, sink); g.down(2, {100, 0}, 10, sink); g.down(3, {200, 0}, 20, sink);
-        g.motion(1, {0, 40}, 40, sink);
-        assert(out.size() == 1 && out.back().kind == G::MiddleDown);
-        g.motion(2, {100, 3}, 50, sink);
-        assert(out.back().kind == G::Move && out.back().y == 1);
-        if (cancel) g.reset(sink); else g.up(2, {100, 3}, 60, sink);
-        assert(out.back().kind == G::MiddleUp);
-        auto size = out.size(); g.cancel(sink); assert(out.size() == size); ++tests;
-    }
-    {
-        G g; std::vector<G::Output> out;
-        auto sink = [&](G::Output o) { out.push_back(o); };
-        g.down(1, {0, 0}, 0, sink); g.down(2, {100, 0}, 10, sink);
-        g.motion(1, {0, 15}, 110, sink);
-        assert(out.empty()); g.tick(130, sink); assert(out.empty());
-        g.motion(2, {100, 15}, 135, sink); g.tick(200, sink);
-        assert(g.state == G::Scroll && out.size() == 1 && out[0].kind == G::Wheel); ++tests;
-    }
-    {
-        G g; std::vector<G::Output> out;
-        auto sink = [&](G::Output o) { out.push_back(o); };
-        g.down(1, {0, 0}, 0, sink); g.tick(3000, sink);
-        assert(out.empty());
-        g.down(2, {100, 0}, 3010, sink); g.up(2, {100, 0}, 3050, sink);
-        g.down(3, {100, 0}, 3100, sink); g.up(3, {100, 0}, 3150, sink);
-        assert(out.size() == 1 && out[0].kind == G::RightClick); ++tests;
-    }
+    tests += gestureTests();
+    tests += scrollTests();
     std::cout << tests << " desktop touch policy scenarios passed\n";
 }

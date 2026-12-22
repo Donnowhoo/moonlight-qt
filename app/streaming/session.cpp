@@ -2148,7 +2148,7 @@ void Session::exec()
         // NB: This behavior was introduced in SDL 2.0.16, but had a few critical
         // issues that could cause indefinite timeouts, delayed joystick detection,
         // and other problems.
-        if (!SDL_WaitEventTimeout(&event, m_InputHandler->hasDesktopTouch() ? 16 : 1000)) {
+        if (!SDL_WaitEventTimeout(&event, m_InputHandler->desktopTouchWaitMillis())) {
             presence.runCallbacks();
             continue;
         }

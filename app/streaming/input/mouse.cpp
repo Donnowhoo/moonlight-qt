@@ -195,6 +195,9 @@ void SdlInputHandler::handleMouseWheelEvent(SDL_MouseWheelEvent* event)
         return;
     }
 
+#ifdef Q_OS_WIN32
+    if (m_DesktopTouch) m_DesktopTouch->cancelGesture("physical-wheel");
+#endif
     if (m_AbsoluteMouseMode) {
         int mouseX, mouseY;
         SDL_GetMouseState(&mouseX, &mouseY);

@@ -34,18 +34,26 @@ class DesktopTouchGuards(unittest.TestCase):
         self.assertIn("LiSendMouseMoveAsMousePositionEvent", code)
 
     def test_stationary_anchor_never_starts_direct_press_on_timer(self):
-        code = source("app/streaming/input/desktoptouch.cpp")
-        self.assertIn("m_DirectPending && m_DirectMoved && event->type == SDL_FINGERMOTION", code)
-        block = code.split("void DesktopTouchController::tick()", 1)[1].split("void DesktopTouchController::action", 1)[0]
-        self.assertNotIn("m_DirectPending", block)
-        self.assertIn("position(m_DownX, m_DownY);\n                sink(DesktopTouch::DragPolicy::Press)", code)
+        policy = source("app/streaming/input/touchgestures.h")
+        tick = policy.split("void tick(", 1)[1].split("void up(", 1)[0]
+        self.assertIn("waiting && uint32_t(now - motionStarted) >= 90", tick)
+        self.assertNotIn("LeftDown", tick)
+        self.assertNotIn("DragPolicy", source("app/streaming/input/desktoptouch.cpp"))
 
-    def test_drag_ends_on_lift_without_lock_timeout(self):
-        code = source("app/streaming/input/touchpolicy.h")
-        self.assertNotIn("Locked", code)
-        self.assertNotIn("Resume", code)
-        self.assertNotIn("5000", code)
-        self.assertIn("if (state == Dragging) { state = Idle; sink(Release); }", code)
+    def test_hold_requires_primary_contact_and_scroll_is_cancelled(self):
+        policy = source("app/streaming/input/touchgestures.h")
+        self.assertIn("if (f == &fingers[0])", policy)
+        self.assertIn("else mode = Held;", policy)
+        code = source("app/streaming/input/desktoptouch.cpp")
+        cancel = code.split("void DesktopTouchController::cancelGesture", 1)[1].split("void DesktopTouchController::reset", 1)[0]
+        self.assertIn("m_Scroll.cancel()", cancel)
+        self.assertIn("m_Gestures.cancel(", cancel)
+        self.assertIn("m_Scroll.release(now)", code)
+        self.assertIn("G::Tap && m_Braking", code)
+        self.assertIn("m_Scroll.tick(now)", code)
+        self.assertIn("LiSendHighResScrollEvent", code)
+        self.assertIn("desktopTouchWaitMillis()", source("app/streaming/session.cpp"))
+        self.assertIn("desktopScrollPercent", source("app/gui/SettingsView.qml"))
 
     def test_direct_multifinger_drag_accumulates_absolute_position(self):
         code = source("app/streaming/input/desktoptouch.cpp")
@@ -126,7 +134,7 @@ class DesktopTouchGuards(unittest.TestCase):
         self.assertNotIn("continue-on-error", ci)
         script = source("scripts/test-desktop-touch.bat")
         self.assertIn("/UNDEBUG", script)
-        self.assertIn("if errorlevel 1 exit /b 1", script)
+        self.assertIn("if not \"%errorlevel%\"==\"0\" exit /b 1", script)
         self.assertIn("test_desktop_touch_guards.py", script)
 
 

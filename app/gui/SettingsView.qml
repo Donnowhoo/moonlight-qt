@@ -1471,7 +1471,7 @@ Flickable {
                 CheckBox {
                     visible: Qt.platform.os === "windows"
                     width: parent.width
-                    text: qsTr("Windows 터치 단축키 바 (직접 터치·키보드·편집)")
+                    text: qsTr("Windows 터치 단축키 바와 제스처")
                     font.pointSize: 12
                     checked: StreamingPreferences.desktopTouchToolbar
                     onCheckedChanged: StreamingPreferences.desktopTouchToolbar = checked
@@ -1483,13 +1483,38 @@ Flickable {
                 CheckBox {
                     visible: Qt.platform.os === "windows"
                     width: parent.width
-                    text: qsTr("Windows 터치 트랙패드 끌기 개선")
+                    text: qsTr("Windows 터치 제스처 (단축키 바 없이도 사용)")
                     font.pointSize: 12
                     checked: StreamingPreferences.desktopTouchDrag
                     onCheckedChanged: StreamingPreferences.desktopTouchDrag = checked
                     hoverEnabled: true
                     ToolTip.visible: hovered
-                    ToolTip.text: qsTr("위의 가상 트랙패드를 켜세요. 두 번 탭 후 움직이거나 0.65초 길게 누르면 끌기가 시작되고 손을 떼면 끝납니다. 두 손가락 함께 이동은 스크롤, 한 손가락 고정+다른 손가락 이동은 왼쪽 끌기, 세 손가락 이동은 가운데 끌기입니다. 재연결 후 적용됩니다.")
+                    ToolTip.text: qsTr("직접 터치와 가상 트랙패드 모두 지원합니다. 둘 중 한 옵션만 켜도 제스처를 사용할 수 있습니다. 재연결 후 적용됩니다.")
+                }
+
+                Column {
+                    width: parent.width
+                    spacing: 6
+                    visible: Qt.platform.os === "windows" && (StreamingPreferences.desktopTouchToolbar || StreamingPreferences.desktopTouchDrag)
+
+                    Label {
+                        width: parent.width
+                        text: qsTr("두 손가락 스크롤 감도 %1%").arg(StreamingPreferences.desktopScrollPercent)
+                    }
+                    Slider {
+                        width: parent.width
+                        from: 50
+                        to: 200
+                        stepSize: 5
+                        snapMode: Slider.SnapAlways
+                        value: StreamingPreferences.desktopScrollPercent
+                        onMoved: StreamingPreferences.desktopScrollPercent = Math.round(value)
+                    }
+                    Label {
+                        width: parent.width
+                        wrapMode: Text.WordWrap
+                        text: qsTr("한 손가락으로 커서를 옮기고 탭하면 왼쪽 클릭입니다. 첫 손가락을 댄 채 두 번째 손가락으로 탭하면 오른쪽 클릭, 밀면 끌기입니다. 두 번째 손가락만 떼고 다시 밀면 이어집니다.\\n두 손가락을 함께 위아래로 밀면 스크롤합니다. 빠르게 쓸수록 멀리 가고 다시 터치하면 멈춥니다.\\n세 손가락 탭은 화면 키보드, 바로 밀면 가운데 버튼 끌기입니다. 0.4초 누른 뒤 함께 밀면 ← 복사, → 붙여넣기, ↑ 전체 선택, ↓ 실행 취소입니다. 재연결 후 적용됩니다.")
+                    }
                 }
 
                 CheckBox {
