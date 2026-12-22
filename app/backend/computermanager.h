@@ -1,6 +1,7 @@
 #pragma once
 
 #include "nvcomputer.h"
+#include "computerpollingthread.h"
 #include "settings/streamingpreferences.h"
 #include "settings/compatfetcher.h"
 
@@ -80,6 +81,8 @@ private slots:
             else {
                 qWarning() << "Giving up on resolving" << hostname() << "after repeated failures";
                 cleanup();
+                // Complete with no addresses so the manager also releases this pending entry.
+                emit resolvedHost(this, m_Addresses);
             }
         }
         else {
@@ -163,7 +166,7 @@ public:
         return m_ActiveThread != nullptr;
     }
 
-    void setActiveThread(QThread* thread)
+    void setActiveThread(ComputerPollingThread* thread)
     {
         cleanInactiveList();
 
@@ -177,7 +180,7 @@ public:
 
         if (m_ActiveThread != nullptr) {
             // Interrupt the active thread
-            m_ActiveThread->requestInterruption();
+            m_ActiveThread->requestStop();
 
             // Place it on the inactive list awaiting death
             m_InactiveList.append(m_ActiveThread);
@@ -203,7 +206,7 @@ private:
         }
     }
 
-    QThread* m_ActiveThread;
+    ComputerPollingThread* m_ActiveThread;
     QList<QThread*> m_InactiveList;
 };
 

@@ -197,7 +197,12 @@ ApplicationWindow {
     }
 
     onActiveChanged: {
-        if (active) {
+        if (!visible) {
+            // Focus notifications can follow the hide event on a display change.
+            // The hidden launcher must not restart discovery during streaming.
+            inactivityTimer.stop()
+        }
+        else if (active) {
             // Stop the inactivity timer
             inactivityTimer.stop()
 

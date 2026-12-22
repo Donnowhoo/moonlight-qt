@@ -14,7 +14,7 @@
 #define SER_HOSTS "hosts"
 #define SER_HOSTS_BACKUP "hostsbackup"
 
-class PcMonitorThread : public QThread
+class PcMonitorThread : public ComputerPollingThread
 {
     Q_OBJECT
 
@@ -40,6 +40,9 @@ private:
             return false;
         }
 
+        if (stopRequested()) {
+            return false;
+        }
         NvComputer newState(http, serverInfo);
 
         // Ensure the machine that responded is the one we intended to contact
@@ -48,6 +51,9 @@ private:
             return false;
         }
 
+        if (stopRequested()) {
+            return false;
+        }
         changed = m_Computer->update(newState);
         return true;
     }
@@ -68,6 +74,9 @@ private:
         }
 
         QWriteLocker lock(&m_Computer->lock);
+        if (stopRequested()) {
+            return false;
+        }
         changed = m_Computer->updateAppList(appList);
         return true;
     }
@@ -91,13 +100,13 @@ private:
 
         // Always fetch the applist the first time
         int pollsSinceLastAppListFetch = POLLS_PER_APPLIST_FETCH;
-        while (!isInterruptionRequested()) {
+        while (!stopRequested()) {
             bool stateChanged = false;
             bool online = false;
             bool wasOnline = m_Computer->state == NvComputer::CS_ONLINE;
             for (int i = 0; i < (wasOnline ? TRIES_BEFORE_OFFLINING : 1) && !online; i++) {
                 for (auto& address : m_Computer->uniqueAddresses()) {
-                    if (isInterruptionRequested()) {
+                    if (stopRequested()) {
                         return;
                     }
 
@@ -109,6 +118,11 @@ private:
                         break;
                     }
                 }
+            }
+
+            // A request that returned after stop is not evidence the host went offline.
+            if (stopRequested()) {
+                return;
             }
 
             // Check if we failed after all retry attempts
@@ -132,21 +146,18 @@ private:
                     stateChanged = false;
                 }
 
-                if (updateAppList(&nam, stateChanged)) {
+                if (!stopRequested() && updateAppList(&nam, stateChanged)) {
                     pollsSinceLastAppListFetch = 0;
                 }
             }
 
-            if (stateChanged) {
+            if (stateChanged && !stopRequested()) {
                 // Tell anyone listening that we've changed state
                 emit computerStateChanged(m_Computer);
             }
 
-            // Wait a bit to poll again, but do it in 100 ms chunks
-            // so we can be interrupted reasonably quickly.
-            // FIXME: QWaitCondition would be better.
-            for (int i = 0; i < 30 && !isInterruptionRequested(); i++) {
-                QThread::msleep(100);
+            if (!waitForNextPoll()) {
+                return;
             }
         }
     }
@@ -420,6 +431,16 @@ void ComputerManager::startPollingComputer(NvComputer* computer)
 void ComputerManager::handleMdnsServiceResolved(MdnsPendingComputer* computer,
                                                 QVector<QHostAddress>& addresses)
 {
+    // Stop removes pending entries before deferred deletion. Ignore late
+    // callbacks even if a new discovery session has already started.
+    if (!m_PendingResolution.removeOne(computer)) {
+        return;
+    }
+    computer->deleteLater();
+    if (addresses.isEmpty()) {
+        return;
+    }
+
     QHostAddress v6Global = getBestGlobalAddressV6(addresses);
     bool added = false;
 
@@ -454,9 +475,6 @@ void ComputerManager::handleMdnsServiceResolved(MdnsPendingComputer* computer,
             }
         }
     }
-
-    m_PendingResolution.removeOne(computer);
-    computer->deleteLater();
 }
 
 void ComputerManager::saveHost(NvComputer *computer)
