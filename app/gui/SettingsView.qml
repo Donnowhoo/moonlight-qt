@@ -829,6 +829,18 @@ Flickable {
                     ToolTip.text: qsTr("When this PC and the host both have two or more monitors, every host monitor is shown on its own monitor here and the mouse moves freely between them. Requires the dual monitor build of Sunshine. With one monitor, streaming works as usual.")
                 }
 
+                Label {
+                    visible: Qt.platform.os === "windows" && spanAllDisplaysCheck.visible
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    font.pointSize: 11
+                    text: qsTr("화면 전환과 단축키 도움말") + "\n" +
+                          qsTr("한 화면으로 접속한 경우  Ctrl+Alt+Shift+F1  주 화면  ·  Ctrl+Alt+Shift+F2  두 번째 화면") + "\n" +
+                          qsTr("두 화면을 함께 보려면 위의 듀얼 모니터 모드를 켜고 다시 접속하세요.") + "\n" +
+                          qsTr("Ctrl+Alt+Shift+S  통계와 단축키 표시 또는 숨기기  ·  Ctrl+Alt+Shift+Q  접속 종료") + "\n" +
+                          qsTr("노트북에서 F1·F2가 밝기나 음량 키라면 Fn도 함께 누르세요.")
+                }
+
                 Row {
                     spacing: 5
                     width: parent.width

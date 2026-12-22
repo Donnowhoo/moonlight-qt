@@ -2129,6 +2129,13 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
             stringifyVideoStats(lastTwoWndStats,
                                 Session::get()->getOverlayManager().getOverlayText(Overlay::OverlayDebug),
                                 Session::get()->getOverlayManager().getOverlayMaxTextLength());
+#ifdef Q_OS_WIN32
+            auto& overlay = Session::get()->getOverlayManager();
+            SDL_strlcat(overlay.getOverlayText(Overlay::OverlayDebug),
+                        "\nCtrl+Alt+Shift + F1 / F2: Screen 1 / 2 (single view)"
+                        "\nCtrl+Alt+Shift + S: Hide stats   Q: Disconnect",
+                        overlay.getOverlayMaxTextLength());
+#endif
             Session::get()->getOverlayManager().setOverlayTextUpdated(Overlay::OverlayDebug);
         }
 

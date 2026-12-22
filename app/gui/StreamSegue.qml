@@ -154,6 +154,9 @@ Item {
             // gamepad usage.
             hintText.text = qsTr("Tip:") + " " + qsTr("Press %1 to disconnect your session").arg(SdlGamepadKeyNavigation.getConnectedGamepads() > 0 ?
                                                   qsTr("Start+Select+L1+R1") : qsTr("Ctrl+Alt+Shift+Q"))
+            if (Qt.platform.os === "windows" && SdlGamepadKeyNavigation.getConnectedGamepads() === 0) {
+                hintText.text += "\n" + qsTr("Ctrl+Alt+Shift+S  통계와 단축키 도움말")
+            }
 
             // Stop GUI gamepad usage now
             SdlGamepadKeyNavigation.disable()
@@ -223,6 +226,8 @@ Item {
 
     Label {
         id: hintText
+        width: Math.max(0, parent.width - 40)
+        horizontalAlignment: Text.AlignHCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 50
         anchors.horizontalCenter: parent.horizontalCenter
