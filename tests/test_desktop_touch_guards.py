@@ -111,6 +111,14 @@ class DesktopTouchGuards(unittest.TestCase):
             self.assertIn(f"if (index == {index})", code)
         self.assertIn("m_DesktopTouch->reset()", source("app/streaming/input/keyboard.cpp"))
 
+    def test_gesture_help_uses_qml_line_breaks(self):
+        qml = source("app/gui/SettingsView.qml")
+        help_text = next(line for line in qml.splitlines() if "한 손가락으로 커서를" in line)
+        self.assertEqual(help_text.count(r"\n"), 2)
+        self.assertNotIn(r"\\n", help_text)
+        for label in ("← 복사", "→ 붙여넣기", "↑ 전체 선택", "↓ 실행 취소"):
+            self.assertIn(label, help_text)
+
     def test_local_keyboard_and_unicode_labels(self):
         code = source("app/streaming/input/desktoptouch.cpp")
         for guard in ("GetSystemDirectoryW", "ShellExecuteW", 'L"\\\\osk.exe"'):
