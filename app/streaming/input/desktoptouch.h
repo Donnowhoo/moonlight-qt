@@ -76,6 +76,9 @@ private:
     bool m_Blocked = false, m_RightNext = false, m_Braking = false;
     unsigned m_PhysicalButtons = 0;
     bool m_KeyboardFailed = false;
+    bool m_Testing = false;
+    unsigned m_TestNative = 0, m_TestContacts = 0;
+    const wchar_t* m_TestResult = L"";
     float m_RemX = 0, m_RemY = 0;
     bool m_Collapsed = true;
     double m_X = 0.02, m_Y = 0.02;

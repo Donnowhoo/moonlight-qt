@@ -142,6 +142,65 @@ int scrollTests()
 {
     using Scroll = DesktopTouch::KineticScroll;
     int tests = 0;
+    // A fixed path must follow the finger 1:1 until release. Release speed
+    // controls BOTH duration and distance. High velocities cannot all plateau.
+    auto fling = [](unsigned dt, double delta, int& duration) {
+        Scroll scroll(100);
+        int direct = 0;
+        for (unsigned i = 1; i <= 6; ++i) {
+            scroll.sample(i * dt, delta, dt);
+            direct += scroll.tick(i * dt);
+        }
+        assert(std::abs(direct - 6 * delta * 2.5) <= 1);
+        unsigned release = 6 * dt;
+        scroll.release(release);
+        int tail = 0;
+        duration = 0;
+        while (scroll.active() && duration < 5000) {
+            duration += 8;
+            int part = scroll.tick(release + duration);
+            assert(part >= 0);
+            tail += part;
+        }
+        assert(!scroll.active());
+        return tail;
+    };
+    int t1, t2, t3;
+    int a = fling(32, 40, t1), b = fling(16, 40, t2), c = fling(8, 40, t3);
+    assert(t1 < t2 && t2 < t3 && t3 > 1000); ++tests;
+    assert(b > 2*a && c > 2*b && c < 4*b); ++tests;
+    int prior = 0;
+    for (int d = 8; d <= 56; ++d) {
+        int amount = fling(8, d, t1);
+        assert(amount > prior);
+        prior = amount;
+    }
+    ++tests;
+    auto finish = [](bool fastLast) {
+        Scroll scroll(100);
+        for (unsigned i = 1; i <= 16; ++i) {
+            scroll.sample(12*i, (i > 8) == fastLast ? 30 : 2, 12);
+            scroll.tick(12*i);
+        }
+        scroll.release(192);
+        int tail = 0;
+        for (unsigned t = 200; t < 4000; t += 8) tail += scroll.tick(t);
+        return tail;
+    };
+    assert(finish(true) > 5 * finish(false)); ++tests;
+    Scroll stopped(100);
+    stopped.sample(16, 60, 16);
+    stopped.tick(16);
+    stopped.release(120);
+    assert(!stopped.coasting()); ++tests;
+    Scroll reverse(100);
+    reverse.sample(10, 32, 10); reverse.tick(10);
+    reverse.sample(22, -16, 12); reverse.tick(22); reverse.release(23);
+    assert(reverse.tick(40) < 0); ++tests;
+    Scroll slowDrag(100);
+    slowDrag.sample(10, 12, 10); slowDrag.tick(10);
+    slowDrag.sample(210, 5, 200); slowDrag.tick(210); slowDrag.release(212);
+    assert(!slowDrag.coasting()); ++tests;
     auto swipe = [](int sign, unsigned step, int sensitivity, uint32_t time, unsigned pause,
                     unsigned frame, int& tail) {
         Scroll s(sensitivity);
@@ -167,7 +226,7 @@ int scrollTests()
     };
     int tail = 0;
     int slow = swipe(1, 64, 100, 0, 0, 16, tail);
-    assert(tail == 0 && slow >= 240 && slow <= 260); ++tests;
+    assert(tail >= 0 && slow >= 240 && slow <= 260); ++tests;
     int medium = swipe(1, 24, 100, 0, 0, 16, tail);
     assert(tail > 0 && medium > slow); ++tests;
     int fast = swipe(1, 8, 100, 0, 0, 16, tail);

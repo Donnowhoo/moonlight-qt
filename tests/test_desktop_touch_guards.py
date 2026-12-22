@@ -114,10 +114,22 @@ class DesktopTouchGuards(unittest.TestCase):
     def test_gesture_help_uses_qml_line_breaks(self):
         qml = source("app/gui/SettingsView.qml")
         help_text = next(line for line in qml.splitlines() if "한 손가락으로 커서를" in line)
-        self.assertEqual(help_text.count(r"\n"), 2)
+        self.assertEqual(help_text.count(r"\n"), 3)
         self.assertNotIn(r"\\n", help_text)
         for label in ("← 복사", "→ 붙여넣기", "↑ 전체 선택", "↓ 실행 취소"):
             self.assertIn(label, help_text)
+
+    def test_touch_probe_precedes_host_dispatch(self):
+        code = source("app/streaming/input/desktoptouch.cpp")
+        action = code.split("void DesktopTouchController::multiAction", 1)[1].split("bool DesktopTouchController::finger", 1)[0]
+        guard = action.split("if (m_Testing) {", 1)[1].split("if (output.kind == G::Tap && m_Braking)", 1)[0]
+        for effect in ("LiSend", "m_Scroll.sample", "m_Actions.push_back"):
+            self.assertNotIn(effect, guard)
+            self.assertLess(action.index("if (m_Testing)"), action.index(effect))
+        self.assertIn("case G::Copy:", guard)
+        self.assertIn("case G::Keyboard:", guard)
+        self.assertIn("if (m_Testing) return 26;", code)
+        self.assertIn('cancelGesture("gesture-test");', code)
 
     def test_local_keyboard_and_unicode_labels(self):
         code = source("app/streaming/input/desktoptouch.cpp")

@@ -19,7 +19,7 @@ const wchar_t* labels[] = {
     L"\uc774\ub3d9", L"\ub354\ubcf4\uae30", L"\ud0a4\ubcf4\ub4dc", L"\ubcf5\uc0ac", L"\ubd99\uc5ec\ub123\uae30", L"\uc2e4\ud589\ucde8\uc18c",
     L"\uc798\ub77c\ub0b4\uae30", L"\ub2e4\uc2dc\uc2e4\ud589", L"\uc800\uc7a5", L"\uc804\uccb4\uc120\ud0dd", L"Esc \ucde8\uc18c", L"Tab \uc774\ub3d9",
     L"Enter", L"\uc0ad\uc81c", L"F2 \uc774\ub984", L"\u2190 \uc67c\ucabd", L"\u2191 \uc704", L"\u2192 \uc624\ub978\ucabd",
-    L"\u2193 \uc544\ub798", L"\uc6b0\ud074\ub9ad\n\ub2e4\uc74c \ud130\uce58", L"Ctrl", L"Shift", L"Alt", L"\ud130\uce58 \ubc29\uc2dd", L"\uc804\uccb4 \ud574\uc81c", L"\uc9c4\ub2e8 \ub85c\uadf8"
+    L"\u2193 \uc544\ub798", L"\uc6b0\ud074\ub9ad\n\ub2e4\uc74c \ud130\uce58", L"Ctrl", L"Shift", L"Alt", L"\ud130\uce58 \ubc29\uc2dd", L"\uc804\uccb4 \ud574\uc81c", L"\uc9c4\ub2e8 \ub85c\uadf8", L"\ud130\uce58 \ud655\uc778"
 };
 constexpr unsigned modifierKeys[] = {0xA2, 0xA0, 0xA4};
 constexpr int buttonCount = sizeof(labels) / sizeof(labels[0]);
@@ -85,7 +85,7 @@ void SDLCALL DesktopTouchController::observeWindowsMessage(void* userdata, void*
         unsigned int message, Uint64 wParam, Sint64 lParam)
 {
     auto self = static_cast<DesktopTouchController*>(userdata);
-    if (window != self->m_Owner || self->m_DiagnosticLines >= 64) return; // Do not count contacts on the toolbar.
+    if (window != self->m_Owner || (!self->m_Testing && self->m_DiagnosticLines >= 64)) return; // Do not count contacts on the toolbar.
     ++self->m_NativeMessages;
     if (message == WM_KILLFOCUS) self->m_NativeContacts.clear();
     if (message == WM_POINTERDOWN || message == WM_POINTERUP || message == WM_POINTERUPDATE) {
@@ -105,7 +105,12 @@ void SDLCALL DesktopTouchController::observeWindowsMessage(void* userdata, void*
         auto id = std::make_pair(reinterpret_cast<uintptr_t>(contact.hSource), contact.dwID);
         if (contact.dwFlags & TOUCHEVENTF_DOWN) {
             ++self->m_NativeDown;
+            if (self->m_Testing && self->m_NativeContacts.empty()) self->m_TestNative = 0;
             self->m_NativeContacts.insert(id);
+            if (self->m_Testing) {
+                self->m_TestNative = std::max(self->m_TestNative, static_cast<unsigned>(self->m_NativeContacts.size()));
+                InvalidateRect(self->m_Bar, nullptr, FALSE);
+            }
             self->m_NativeMax = std::max(self->m_NativeMax, static_cast<unsigned>(self->m_NativeContacts.size()));
         }
         if (contact.dwFlags & TOUCHEVENTF_MOVE) ++self->m_NativeMotion;
@@ -279,6 +284,26 @@ void DesktopTouchController::move(double dx, double dy)
 void DesktopTouchController::multiAction(DesktopTouch::TouchGestures::Output output, uint32_t now)
 {
     using G = DesktopTouch::TouchGestures;
+    // The same recognizer drives the local test. Never enqueue an action,
+    // start inertia or send a mouse event while displaying test results.
+    if (m_Testing) {
+        switch (output.kind) {
+        case G::Tap: m_TestResult = L"\uc88c\ud074\ub9ad"; break;
+        case G::RightClick: m_TestResult = L"\uc6b0\ud074\ub9ad"; break;
+        case G::PointTo: m_TestResult = L"\uc774\ub3d9"; break;
+        case G::LeftDown: m_TestResult = L"\ub04c\uae30"; break;
+        case G::MiddleDown: m_TestResult = L"\uac00\uc6b4\ub370 \ub04c\uae30"; break;
+        case G::Wheel: m_TestResult = L"\uc2a4\ud06c\ub864"; break;
+        case G::Keyboard: m_TestResult = labels[2]; break;
+        case G::Copy: m_TestResult = labels[3]; break;
+        case G::Paste: m_TestResult = labels[4]; break;
+        case G::Undo: m_TestResult = labels[5]; break;
+        case G::SelectAll: m_TestResult = labels[9]; break;
+        default: return;
+        }
+        InvalidateRect(m_Bar, nullptr, FALSE);
+        return;
+    }
     if (output.kind == G::Tap && m_Braking) return;
     if (output.kind == G::Wheel) {
         m_Scroll.sample(now, output.y, output.elapsed);
@@ -376,6 +401,14 @@ bool DesktopTouchController::finger(SDL_TouchFingerEvent* event)
             m_RemX = m_RemY = 0;
         }
         if (!m_ContactIds.emplace(id, ++m_NextContact).second) return true;
+        if (m_Testing) {
+            if (m_ContactIds.size() == 1) {
+                m_TestContacts = 0;
+                m_TestResult = L"\ud310\uc815 \ub300\uae30";
+            }
+            m_TestContacts = std::max(m_TestContacts, static_cast<unsigned>(m_ContactIds.size()));
+            InvalidateRect(m_Bar, nullptr, FALSE);
+        }
         m_MaxContacts = std::max(m_MaxContacts, static_cast<unsigned>(m_ContactIds.size()));
         if (!ready() || m_PhysicalButtons || m_PointerActive || m_ContactIds.size() > 3) {
             if (GetForegroundWindow() == m_Owner && !m_Input.isCaptureActive())
@@ -446,6 +479,17 @@ void DesktopTouchController::tick()
 void DesktopTouchController::action(int index)
 {
     if (index == 0) return;
+    if (index == 26) {
+        cancelGesture("gesture-test");
+        m_Testing = !m_Testing;
+        m_TestContacts = m_TestNative = 0;
+        m_NativeContacts.clear();
+        m_TestResult = L"\uc601\uc0c1 \uc704\uc5d0 \ud130\uce58";
+        layout();
+        InvalidateRect(m_Bar, nullptr, FALSE);
+        return;
+    }
+    if (m_Testing) return;
     if (index == 25) {
         logInputDiagnostics(true);
         reset();
@@ -538,7 +582,7 @@ void DesktopTouchController::layout()
     std::memcpy(&getDpi, &dpiAddress, sizeof(getDpi));
     if (getDpi) dpi = int(getDpi(m_Bar));
     m_Cell = std::max(48, MulDiv(56, dpi, 96));
-    int count = m_Toolbar ? (m_Collapsed ? 6 : buttonCount) : 2;
+    int count = m_Toolbar ? (m_Collapsed || m_Testing ? 6 : buttonCount) : 2;
     m_Columns = std::max(1, std::min(6, int(available.right - available.left) / m_Cell));
     int width = std::min(count, m_Columns) * m_Cell;
     int height = ((count + m_Columns - 1) / m_Columns) * m_Cell;
@@ -575,8 +619,9 @@ int DesktopTouchController::hit(int x, int y) const
     RECT r{};
     GetClientRect(m_Bar, &r);
     if (x < 0 || y < 0 || x >= r.right || y >= r.bottom) return -1;
+    if (m_Testing) return 26;
     int index = (y / m_Cell) * m_Columns + x / m_Cell;
-    return index < (m_Toolbar ? (m_Collapsed ? 6 : buttonCount) : 2) ? index : -1;
+    return index < (m_Toolbar ? (m_Collapsed || m_Testing ? 6 : buttonCount) : 2) ? index : -1;
 }
 
 void DesktopTouchController::pointer(int phase, int x, int y)
@@ -632,7 +677,16 @@ void DesktopTouchController::paint()
                              CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
     auto oldFont = SelectObject(dc, font);
     SetBkMode(dc, TRANSPARENT);
-    int count = m_Toolbar ? (m_Collapsed ? 6 : buttonCount) : 2;
+    int count = m_Toolbar ? (m_Collapsed || m_Testing ? 6 : buttonCount) : 2;
+    if (m_Testing) {
+        wchar_t status[160];
+        swprintf_s(status, L"\ud130\uce58 \ud655\uc778  \u00b7  Windows %u  /  Moonlight %u\n%s  \u00b7  \uc5ec\uae30\ub97c \ub20c\ub7ec \uc885\ub8cc",
+                   m_TestNative, m_TestContacts, m_TestResult);
+        SetTextColor(dc, RGB(245, 248, 255));
+        all.top += m_Cell / 6;
+        DrawTextW(dc, status, -1, &all, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
+        count = 0;
+    }
     for (int i = 0; i < count; i++) {
         RECT r{(i % m_Columns) * m_Cell + 2, (i / m_Columns) * m_Cell + 2,
                (i % m_Columns + 1) * m_Cell - 2, (i / m_Columns + 1) * m_Cell - 2};
