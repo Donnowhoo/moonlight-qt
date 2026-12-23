@@ -474,19 +474,23 @@ bool NvComputer::updateAppList(QVector<NvApp> newAppList) {
     return true;
 }
 
-QVector<NvAddress> NvComputer::uniqueAddresses() const
+QVector<NvAddress> NvComputer::uniqueAddresses(bool preferActive) const
 {
     QReadLocker readLocker(&lock);
     QVector<NvAddress> uniqueAddressList;
 
-    // Start with addresses correctly ordered
-    uniqueAddressList.append(activeAddress);
+    // Prefer saved routes after a network change. An automatic Tailscale peer must
+    // be resolved and checked on the new route, unless the user saved it explicitly.
+    if (preferActive) uniqueAddressList.append(activeAddress);
     uniqueAddressList.append(localAddress);
     // A saved DDNS name follows a changed public IP. Keep the last numeric IP as a fallback.
     if (AddressRefresh::isHostname(manualAddress)) uniqueAddressList.append(manualAddress);
     uniqueAddressList.append(remoteAddress);
     uniqueAddressList.append(ipv6Address);
     uniqueAddressList.append(manualAddress);
+    if (!preferActive && !AddressRefresh::tailIp(QHostAddress(activeAddress.address()))) {
+        uniqueAddressList.append(activeAddress);
+    }
 
     // Prune duplicates (always giving precedence to the first)
     for (int i = 0; i < uniqueAddressList.count(); i++) {
@@ -504,19 +508,22 @@ QVector<NvAddress> NvComputer::uniqueAddresses() const
         }
     }
 
-    // We must have at least 1 address
-    Q_ASSERT(!uniqueAddressList.isEmpty());
+    // The only active address may have been a transient VPN peer.
+    Q_ASSERT(!preferActive || !uniqueAddressList.isEmpty());
 
     return uniqueAddressList;
 }
 
 bool NvComputer::update(const NvComputer& that)
 {
-    bool changed = false;
-
-    // Lock us for write and them for read
     QWriteLocker thisLock(&this->lock);
     QReadLocker thatLock(&that.lock);
+    return updateLocked(that);
+}
+
+bool NvComputer::updateLocked(const NvComputer& that)
+{
+    bool changed = false;
 
     // UUID may not change or we're talking to a new PC
     Q_ASSERT(this->uuid == that.uuid);

@@ -27,6 +27,9 @@ class NvComputer
 private:
     void sortAppList();
 
+    // Caller holds this computer's write lock and has exclusive access to the snapshot.
+    bool updateLocked(const NvComputer& that);
+
     bool updateAppList(QVector<NvApp> newAppList);
 
     bool pendingQuit;
@@ -61,7 +64,7 @@ public:
     getActiveAddressReachability() const;
 
     QVector<NvAddress>
-    uniqueAddresses() const;
+    uniqueAddresses(bool preferActive = true) const;
 
     void
     serialize(QSettings& settings, bool serializeApps) const;

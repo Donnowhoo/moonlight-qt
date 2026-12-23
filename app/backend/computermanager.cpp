@@ -30,9 +30,18 @@ public:
     }
 
 private:
+    bool pollCurrent()
+    {
+        return !stopRequested() && m_Refresh.current(NetworkChangeMonitor::generation());
+    }
+
     bool tryPollComputer(QNetworkAccessManager* nam, NvAddress address, bool& changed, bool recovery = false)
     {
-        NvHTTP http(address, 0, m_Computer->serverCert, !m_Computer->isNvidiaServerSoftware, nam);
+        QReadLocker lock(&m_Computer->lock);
+        const auto certificate = m_Computer->serverCert;
+        const bool trueUid = !m_Computer->isNvidiaServerSoftware;
+        lock.unlock();
+        NvHTTP http(address, 0, certificate, trueUid, nam);
 
         QString serverInfo;
         try {
@@ -41,10 +50,13 @@ private:
             return false;
         }
 
-        if (stopRequested()) {
+        if (!pollCurrent()) {
             return false;
         }
         NvComputer newState(http, serverInfo);
+
+        QWriteLocker writeLock(&m_Computer->lock);
+        if (!pollCurrent() || certificate != m_Computer->serverCert) return false;
 
         // Ensure the machine that responded is the one we intended to contact
         if (m_Computer->uuid != newState.uuid) {
@@ -52,25 +64,20 @@ private:
             return false;
         }
 
-        if (stopRequested()) {
-            return false;
-        }
         if (recovery && (!http.authenticatedServerInfo() || newState.pairState != NvComputer::PS_PAIRED)) {
             return false;
         }
         m_CanRefresh = http.authenticatedServerInfo() && newState.pairState == NvComputer::PS_PAIRED &&
                 newState.remoteAddress.isNull();
         m_PolledAddress = address;
-        changed = m_Computer->update(newState);
+        changed = m_Computer->updateLocked(newState);
         return true;
     }
 
     bool tryTailnet(QNetworkAccessManager* nam, bool& changed)
     {
 #ifdef Q_OS_WIN
-        const auto now = AddressRefresh::Clock::now();
-        if (now < m_NextRecovery) return false;
-        m_NextRecovery = now + std::chrono::seconds(15);
+        if (!m_Refresh.startRecovery(AddressRefresh::Clock::now())) return false;
         QReadLocker lock(&m_Computer->lock);
         if (m_Computer->serverCert.isNull() || m_Computer->hasCustomName) return false;
         const auto name = m_Computer->name;
@@ -78,9 +85,9 @@ private:
         lock.unlock();
         if (!AddressRefresh::machineName(name)) return false;
         const auto source = AddressRefresh::tailSource();
-        if (source.isNull() || stopRequested()) return false;
+        if (source.isNull() || !pollCurrent()) return false;
         for (const auto& ip : QHostInfo::fromName(name).addresses()) {
-            if (stopRequested()) return false;
+            if (!pollCurrent()) return false;
             if (AddressRefresh::tailIp(ip) && ip != source && AddressRefresh::route(ip) == source) {
                 return tryPollComputer(nam, NvAddress(ip, port), changed, true);
             }
@@ -98,11 +105,11 @@ private:
         for (const auto& server : servers) {
             if (!AddressRefresh::isPublicV4(server)) continue;
             const auto source = AddressRefresh::lanSource(peer, server);
-            if (source.isNull() || stopRequested()) return {};
+            if (source.isNull() || !pollCurrent()) return {};
             quint32 addr = 0;
             // Keep the library's retry across multiple STUN endpoints.
             if (LiFindExternalAddressIP4("stun.moonlight-stream.org", 3478, &addr) == 0 &&
-                    source == AddressRefresh::lanSource(peer, server)) {
+                    pollCurrent() && source == AddressRefresh::lanSource(peer, server)) {
                 return QHostAddress(qFromBigEndian(addr));
             }
             break;
@@ -116,12 +123,12 @@ private:
         const auto addresses = QHostInfo::fromName(pc.manualAddress.address()).addresses();
         for (const auto& ip : addresses) {
             if (!AddressRefresh::isPublicV4(ip)) continue;
-            if (stopRequested()) return {};
+            if (!pollCurrent()) return {};
             NvHTTP check(NvAddress(ip, pc.manualAddress.port()), pc.activeHttpsPort,
                          pc.serverCert, !pc.isNvidiaServerSoftware, nam);
             try {
                 const QString info = check.getServerInfo(NvHTTP::NVLL_NONE, true);
-                if (check.authenticatedServerInfo() && NvHTTP::getXmlString(info, "uniqueid") == pc.uuid &&
+                if (pollCurrent() && check.authenticatedServerInfo() && NvHTTP::getXmlString(info, "uniqueid") == pc.uuid &&
                         NvHTTP::getXmlString(info, "PairStatus") == "1") return ip;
             } catch (...) {
                 // Keep the last working value and retry later.
@@ -147,10 +154,11 @@ private:
         lock.unlock();
 
         const auto ip = lan ? discoverLanAddress(peer) : verifiedDnsAddress(nam, snapshot);
-        if (!m_Refresh.finish(AddressRefresh::Clock::now(), !stopRequested(), ip)) return;
+        if (stopRequested() || !m_Refresh.finish(AddressRefresh::Clock::now(),
+                                                 NetworkChangeMonitor::generation(), ip)) return;
 
         QWriteLocker writeLock(&m_Computer->lock);
-        if (stopRequested() || m_Computer->activeAddress != snapshot.activeAddress ||
+        if (!pollCurrent() || m_Computer->activeAddress != snapshot.activeAddress ||
                 m_Computer->serverCert != snapshot.serverCert || m_Computer->pairState != NvComputer::PS_PAIRED ||
                 m_Computer->manualAddress != snapshot.manualAddress || m_Computer->remoteAddress != snapshot.remoteAddress ||
                 m_Computer->externalPort != snapshot.externalPort) return;
@@ -178,7 +186,7 @@ private:
         }
 
         QWriteLocker lock(&m_Computer->lock);
-        if (stopRequested()) {
+        if (!pollCurrent()) {
             return false;
         }
         changed = m_Computer->updateAppList(appList);
@@ -202,22 +210,27 @@ private:
         // ensures that the NAM's worker thread will inherit our lower priority.
         QNetworkAccessManager nam;
 
+        bool preferActive = true;
         // Always fetch the applist the first time
         int pollsSinceLastAppListFetch = POLLS_PER_APPLIST_FETCH;
         while (!stopRequested()) {
+            if (m_Refresh.beginPoll(NetworkChangeMonitor::generation())) {
+                // Reuse the worker, but discard pooled connections to the previous network.
+                nam.clearConnectionCache();
+                preferActive = false;
+                m_CanRefresh = false;
+            }
+
             bool stateChanged = false;
             bool online = false;
-            bool wasOnline = m_Computer->state == NvComputer::CS_ONLINE;
-            for (int i = 0; i < (wasOnline ? TRIES_BEFORE_OFFLINING : 1) && !online; i++) {
-                for (auto& address : m_Computer->uniqueAddresses()) {
-                    if (stopRequested()) {
-                        return;
-                    }
-
+            QReadLocker readLock(&m_Computer->lock);
+            const bool wasOnline = m_Computer->state == NvComputer::CS_ONLINE;
+            readLock.unlock();
+            const int attempts = wasOnline ? TRIES_BEFORE_OFFLINING : 1;
+            for (int i = 0; i < attempts && !online && pollCurrent(); ++i) {
+                for (const auto& address : m_Computer->uniqueAddresses(preferActive)) {
+                    if (!pollCurrent()) break;
                     if (tryPollComputer(&nam, address, stateChanged)) {
-                        if (!wasOnline) {
-                            qInfo() << m_Computer->name << "is now online at" << m_Computer->activeAddress.toString();
-                        }
                         online = true;
                         break;
                     }
@@ -225,27 +238,37 @@ private:
             }
 
             // Only use MagicDNS after every stored route failed. Never save it as a public IP.
-            if (!online && !stopRequested()) online = tryTailnet(&nam, stateChanged);
+            if (!online && pollCurrent()) online = tryTailnet(&nam, stateChanged);
 
-            // A request that returned after stop is not evidence the host went offline.
-            if (stopRequested()) {
-                return;
+            // An obsolete failure must not mark the host offline. Wait normally even
+            // during a burst of network changes, so workers cannot spin.
+            QWriteLocker lock(&m_Computer->lock);
+            if (!pollCurrent()) {
+                lock.unlock();
+                // A reply committed before the change still needs its notification.
+                if (stateChanged && !stopRequested()) emit computerStateChanged(m_Computer);
+                if (!waitForNextPoll()) return;
+                continue;
             }
 
-            // Check if we failed after all retry attempts
-            // Note: we don't need to acquire the read lock here,
-            // because we're on the writing thread.
-            if (!online && m_Computer->state != NvComputer::CS_OFFLINE) {
+            if (online) {
+                preferActive = true;
+                if (!wasOnline) {
+                    qInfo() << m_Computer->name << "is now online at" << m_Computer->activeAddress.toString();
+                }
+            }
+            else if (m_Computer->state != NvComputer::CS_OFFLINE) {
                 qInfo() << m_Computer->name << "is now offline";
                 m_Computer->state = NvComputer::CS_OFFLINE;
                 stateChanged = true;
             }
 
-            // Grab the applist if it's empty or it's been long enough that we need to refresh
             pollsSinceLastAppListFetch++;
-            if (m_Computer->state == NvComputer::CS_ONLINE &&
+            const bool fetchApps = m_Computer->state == NvComputer::CS_ONLINE &&
                     m_Computer->pairState == NvComputer::PS_PAIRED &&
-                    (m_Computer->appList.isEmpty() || pollsSinceLastAppListFetch >= POLLS_PER_APPLIST_FETCH)) {
+                    (m_Computer->appList.isEmpty() || pollsSinceLastAppListFetch >= POLLS_PER_APPLIST_FETCH);
+            lock.unlock();
+            if (fetchApps) {
                 // Notify prior to the app list poll since it may take a while, and we don't
                 // want to delay onlining of a machine, especially if we already have a cached list.
                 if (stateChanged) {
@@ -253,7 +276,7 @@ private:
                     stateChanged = false;
                 }
 
-                if (!stopRequested() && updateAppList(&nam, stateChanged)) {
+                if (pollCurrent() && updateAppList(&nam, stateChanged)) {
                     pollsSinceLastAppListFetch = 0;
                 }
             }
@@ -263,7 +286,7 @@ private:
                 emit computerStateChanged(m_Computer);
             }
 
-            if (online && !stopRequested()) refreshAddress(&nam);
+            if (online && pollCurrent()) refreshAddress(&nam);
 
             if (!waitForNextPoll()) {
                 return;
@@ -275,7 +298,6 @@ signals:
    void computerStateChanged(NvComputer* computer);
 
 private:
-    AddressRefresh::Time m_NextRecovery{};
     AddressRefresh m_Refresh;
     NvAddress m_PolledAddress;
     bool m_CanRefresh = false;
@@ -490,6 +512,10 @@ void ComputerManager::startPolling()
         return;
     }
 
+    if (!m_NetworkChanges.start()) {
+        qWarning() << "Some network notifications are unavailable. Continuing regular polling.";
+    }
+
     if (m_Prefs->enableMdns) {
         // Start an MDNS query for GameStream hosts
         m_MdnsServer.reset(new QMdnsEngine::Server());
@@ -550,7 +576,7 @@ void ComputerManager::handleMdnsServiceResolved(MdnsPendingComputer* computer,
         return;
     }
     computer->deleteLater();
-    if (addresses.isEmpty()) {
+    if (!computer->currentNetwork() || addresses.isEmpty()) {
         return;
     }
 
@@ -855,6 +881,7 @@ void ComputerManager::stopPollingAsync()
     for (ComputerPollingEntry* entry : std::as_const(m_PollEntries)) {
         entry->interrupt();
     }
+    m_NetworkChanges.stop();
 }
 
 void ComputerManager::addNewHostManually(QString address)
@@ -884,6 +911,7 @@ public:
           m_Address(address),
           m_MdnsIpv6Address(mdnsIpv6Address),
           m_Mdns(mdns),
+          m_DiscoveryNetwork(NetworkChangeMonitor::generation()),
           m_AboutToQuit(false)
     {
         connect(this, &PendingAddTask::computerAddCompleted,
@@ -1052,6 +1080,13 @@ private:
                 existingComputer = m_ComputerManager->m_KnownHosts.value(newComputer->uuid);
             }
 
+            // A delayed mDNS result from a previous LAN cannot replace current addresses.
+            if (m_Mdns && m_DiscoveryNetwork != NetworkChangeMonitor::generation()) {
+                m_ComputerManager->m_Lock.unlock();
+                delete newComputer;
+                return;
+            }
+
             if (existingComputer != nullptr) {
                 // Fold it into the existing PC
                 bool changed = existingComputer->update(*newComputer);
@@ -1097,6 +1132,7 @@ private:
     NvAddress m_Address;
     NvAddress m_MdnsIpv6Address;
     bool m_Mdns;
+    const std::uint64_t m_DiscoveryNetwork;
     bool m_AboutToQuit;
 };
 

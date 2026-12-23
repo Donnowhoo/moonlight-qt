@@ -6,6 +6,7 @@
 #include <QUdpSocket>
 #include <QNetworkProxy>
 #include <chrono>
+#include <cstdint>
 
 // Foreground polling only. A lookup is useful only after a paired PC responds.
 class AddressRefresh
@@ -102,15 +103,37 @@ public:
         return {};
     }
 
+    // Consume a burst of notifications once, at the next normal polling tick.
+    bool beginPoll(std::uint64_t generation)
+    {
+        if (network == generation) return false;
+        network = generation;
+        next = {};
+        nextRecovery = {};
+        return true;
+    }
+
+    bool current(std::uint64_t generation) const { return network == generation; }
+
+    bool startRecovery(Time now)
+    {
+        if (now < nextRecovery) return false;
+        nextRecovery = now + std::chrono::seconds(15);
+        return true;
+    }
+
     bool due(Time now) const { return now >= next; }
 
-    bool finish(Time now, bool valid, const QHostAddress& ip)
+    bool finish(Time now, std::uint64_t generation, const QHostAddress& ip)
     {
-        const bool accepted = valid && isPublicV4(ip);
+        if (!current(generation)) return false;
+        const bool accepted = isPublicV4(ip);
         next = now + std::chrono::seconds(accepted ? 300 : 60);
         return accepted;
     }
 
 private:
+    std::uint64_t network{};
     Time next{};
+    Time nextRecovery{};
 };

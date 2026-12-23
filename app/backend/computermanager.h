@@ -2,6 +2,7 @@
 
 #include "nvcomputer.h"
 #include "computerpollingthread.h"
+#include "networkchangemonitor.h"
 #include "settings/streamingpreferences.h"
 #include "settings/compatfetcher.h"
 
@@ -62,6 +63,11 @@ public:
     QString hostname()
     {
         return m_Hostname;
+    }
+
+    bool currentNetwork() const
+    {
+        return m_Network == NetworkChangeMonitor::generation();
     }
 
     uint16_t port()
@@ -128,6 +134,7 @@ private:
         QTimer::singleShot(2000, this, &MdnsPendingComputer::handleResolvedTimeout);
     }
 
+    const std::uint64_t m_Network = NetworkChangeMonitor::generation();
     QByteArray m_Hostname;
     uint16_t m_Port;
     QWeakPointer<QMdnsEngine::Server> m_ServerWeak;
@@ -274,6 +281,7 @@ private:
 
     StreamingPreferences* m_Prefs;
     int m_PollingRef;
+    NetworkChangeMonitor m_NetworkChanges;
     QReadWriteLock m_Lock;
     QMap<QString, NvComputer*> m_KnownHosts;
     QMap<QString, ComputerPollingEntry*> m_PollEntries;

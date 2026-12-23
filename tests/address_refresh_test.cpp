@@ -27,14 +27,40 @@ int main(int argc, char** argv)
     A::Time t{};
     for (int cycle = 0; cycle < 1000; ++cycle) {
         assert(throttle.due(t));
-        assert(throttle.finish(t, true, ip(cycle % 2 ? "8.8.8.8" : "1.1.1.1")));
+        assert(throttle.finish(t, 0, ip(cycle % 2 ? "8.8.8.8" : "1.1.1.1")));
         for (int i = 1; i < 300; ++i) assert(!throttle.due(t + std::chrono::seconds(i)));
         t += std::chrono::seconds(300);
         assert(throttle.due(t));
-        assert(!throttle.finish(t, false, ip("8.8.8.8")));
+        assert(!throttle.finish(t, 0, {}));
         assert(!throttle.due(t + std::chrono::seconds(59)));
         t += std::chrono::seconds(60);
     }
-    assert(!throttle.finish(t, true, ip("100.91.0.1")));
+    assert(!throttle.finish(t, 0, ip("100.91.0.1")));
     std::cout << "PASS: public IPv4, direct subnet, MagicDNS, hostname and 1000 refresh/retry cycles" << std::endl;
+
+    A success, failure;
+    std::uint64_t network = 0;
+    const auto address = ip("1.1.1.1");
+    for (int cycle = 0; cycle < 1000; ++cycle) {
+        assert(success.finish(t, network, address));
+        assert(!failure.finish(t, network, {}));
+        assert(success.startRecovery(t));
+        assert(!success.startRecovery(t + std::chrono::seconds(14)));
+        t += std::chrono::seconds(3);
+        assert(!success.beginPoll(network) && !failure.beginPoll(network));
+        assert(!success.due(t) && !failure.due(t) && !success.startRecovery(t));
+
+        // A burst of Windows notifications, with a reply still in flight.
+        const auto previous = network;
+        network += 4;
+        assert(!success.current(network));
+        assert(!success.finish(t, network, address));
+        assert(success.beginPoll(network) && failure.beginPoll(network));
+        assert(success.current(network) && !success.current(previous));
+        assert(!success.finish(t, previous, address));
+        assert(success.due(t) && failure.due(t) && success.startRecovery(t));
+        assert(!success.beginPoll(network) && !success.startRecovery(t));
+        t += std::chrono::seconds(15);
+    }
+    std::cout << "PASS: 1000 network changes, stale replies, retry and VPN throttling" << std::endl;
 }
