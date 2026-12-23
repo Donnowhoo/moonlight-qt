@@ -150,6 +150,10 @@ void Session::clConnectionTerminated(int errorCode)
 
 void Session::clLogMessage(const char* format, ...)
 {
+    if (s_ActiveSession && s_ActiveSession->m_SpanMode &&
+            !s_ActiveSession->m_SpanRepairLog.keep(format)) {
+        return;
+    }
     va_list ap;
 
     va_start(ap, format);
@@ -691,25 +695,22 @@ bool Session::initialize(QQuickWindow* qtWindow)
     m_StreamConfig.bitrate = m_Preferences->bitrateKbps;
 
     if (m_SpanMode) {
-        // The automatic bitrate was chosen for a single monitor. Make sure the
-        // much larger dual monitor image gets at least its default bitrate.
-        // A bitrate the user picked by hand (for example to suit a slow Wi-Fi
-        // network) is kept as it is.
-        int spanBitrate = StreamingPreferences::getDefaultBitrate(m_StreamConfig.width,
-                                                                  m_StreamConfig.height,
-                                                                  m_StreamConfig.fps,
-                                                                  m_Preferences->enableYUV444);
-        if (!m_Preferences->autoAdjustBitrate) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "Dual monitor mode: keeping the manually chosen bitrate of %d kbps (default for this size: %d kbps)",
-                        m_StreamConfig.bitrate, spanBitrate);
-        }
-        else if (spanBitrate > m_StreamConfig.bitrate) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "Dual monitor mode: raising bitrate from %d to %d kbps",
-                        m_StreamConfig.bitrate, spanBitrate);
-            m_StreamConfig.bitrate = spanBitrate;
-        }
+        m_SpanAutomatic = m_Preferences->autoAdjustBitrate && !m_Preferences->explicitCliBitrate;
+        const auto combinedDefault = StreamingPreferences::getDefaultBitrate(m_StreamConfig.width,
+                                                                             m_StreamConfig.height,
+                                                                             m_StreamConfig.fps,
+                                                                             m_Preferences->enableYUV444);
+        // A numeric route lookup is local only. Don't block startup on a second DNS query.
+        QReadLocker locker(&m_Computer->lock);
+        const auto address = m_Computer->activeAddress.address();
+        locker.unlock();
+        m_SpanLinkKbps = SpanTransport::ethernetKbps(QHostAddress(address));
+        m_StreamConfig.bitrate = SpanTransport::selectKbps(m_StreamConfig.bitrate, combinedDefault,
+                                                          m_SpanAutomatic, m_SpanLinkKbps);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "Dual monitor mode: %s, preference %d kbps, combined default %d kbps, Ethernet RX %d kbps (0 unknown)",
+                    m_SpanAutomatic ? "automatic" : "manual", m_Preferences->bitrateKbps,
+                    combinedDefault, m_SpanLinkKbps);
     }
 
 #ifndef STEAM_LINK
@@ -1339,6 +1340,10 @@ private:
 
         // Finish cleanup of the connection state
         LiStopConnection();
+        if (m_Session->m_SpanMode) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Dual monitor mode: %u repair log messages (sampled)",
+                        m_Session->m_SpanRepairLog.count());
+        }
 
         // Perform a best-effort app quit
         if (shouldQuit) {
@@ -1771,6 +1776,11 @@ bool Session::startConnectionAsync()
     if (m_SpanMode) {
         extraLaunchParameters = "&sunshineSpanDisplays=1&sunshineSpanLayout=" +
                                 QString::fromLatin1(QUrl::toPercentEncoding(m_SpanClientLayout));
+#ifdef Q_OS_WIN
+        if (m_SpanAutomatic) {
+            extraLaunchParameters += QStringLiteral("&sunshineSpanAdaptive=1");
+        }
+#endif
     }
 
     try {
@@ -1856,7 +1866,7 @@ bool Session::startConnectionAsync()
     // had if the host supported YUV444 (though obviously with 4:2:0 subsampling).
     // If the user has adjusted the bitrate from default, we'll assume they really wanted
     // that value and not second guess them.
-    if (m_Preferences->enableYUV444 &&
+    if ((!m_SpanMode || m_SpanAutomatic) && m_Preferences->enableYUV444 &&
         !(m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_YUV444) &&
         m_StreamConfig.bitrate == StreamingPreferences::getDefaultBitrate(m_StreamConfig.width,
                                                                           m_StreamConfig.height,
@@ -1866,6 +1876,15 @@ bool Session::startConnectionAsync()
                                                                          m_StreamConfig.height,
                                                                          m_StreamConfig.fps,
                                                                          false);
+    }
+
+    if (m_SpanMode) {
+        m_SpanBudgetText = QByteArray("Dual ") + (m_SpanAutomatic ? "auto" : "manual") +
+                " budget " + QByteArray::number(m_StreamConfig.bitrate / 1000.0, 'f', 1) + " Mbps";
+        if (m_SpanLinkKbps > 0) {
+            m_SpanBudgetText += "  |  Ethernet RX " + QByteArray::number(m_SpanLinkKbps / 1000) + " Mbps";
+        }
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "%s", m_SpanBudgetText.constData());
     }
 
     int err = LiStartConnection(&hostInfo, &m_StreamConfig, &k_ConnCallbacks,

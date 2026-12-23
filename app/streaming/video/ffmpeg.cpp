@@ -2131,6 +2131,15 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                                 Session::get()->getOverlayManager().getOverlayMaxTextLength());
 #ifdef Q_OS_WIN32
             auto& overlay = Session::get()->getOverlayManager();
+            const auto* budget = Session::get()->spanBudgetText();
+            if (*budget) {
+                char dualStats[192];
+                SDL_snprintf(dualStats, sizeof(dualStats), "\n%s\nReceived video %.1f Mbps  |  Peak (%us) %.1f Mbps",
+                             budget, m_BwTracker.GetAverageMbps(), m_BwTracker.GetWindowSeconds(),
+                             m_BwTracker.GetPeakMbps());
+                SDL_strlcat(overlay.getOverlayText(Overlay::OverlayDebug), dualStats,
+                            overlay.getOverlayMaxTextLength());
+            }
             SDL_strlcat(overlay.getOverlayText(Overlay::OverlayDebug),
                         "\nCtrl+Alt+Shift + F1 / F2: Screen 1 / 2 (single view)"
                         "\nCtrl+Alt+Shift + S: Hide stats   Q: Disconnect",

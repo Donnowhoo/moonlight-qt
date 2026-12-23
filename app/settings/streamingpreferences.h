@@ -171,6 +171,7 @@ public:
     int bitrateKbps;
     bool unlockBitrate;
     bool autoAdjustBitrate;
+    bool explicitCliBitrate = false; // Transient override, never persisted
     bool enableVsync;
     bool gameOptimizations;
     bool playAudioOnHost;

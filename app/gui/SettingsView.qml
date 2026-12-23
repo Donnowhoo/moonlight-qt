@@ -716,7 +716,8 @@ Flickable {
                     Button {
                         id: resetBitrateButton
                         text: qsTr("Use Default (%1 Mbps)").arg(StreamingPreferences.getDefaultBitrate(StreamingPreferences.width, StreamingPreferences.height, StreamingPreferences.fps, StreamingPreferences.enableYUV444) / 1000.0)
-                        visible: StreamingPreferences.bitrateKbps !== StreamingPreferences.getDefaultBitrate(StreamingPreferences.width, StreamingPreferences.height, StreamingPreferences.fps, StreamingPreferences.enableYUV444)
+                        visible: (spanAllDisplaysCheck.checked && !StreamingPreferences.autoAdjustBitrate) ||
+                                 StreamingPreferences.bitrateKbps !== StreamingPreferences.getDefaultBitrate(StreamingPreferences.width, StreamingPreferences.height, StreamingPreferences.fps, StreamingPreferences.enableYUV444)
                         onClicked: {
                             var defaultBitrate = StreamingPreferences.getDefaultBitrate(StreamingPreferences.width, StreamingPreferences.height, StreamingPreferences.fps, StreamingPreferences.enableYUV444)
                             StreamingPreferences.bitrateKbps = defaultBitrate
@@ -724,6 +725,24 @@ Flickable {
                             slider.value = defaultBitrate
                         }
                     }
+                }
+
+                Label {
+                    visible: Qt.platform.os === "windows" && spanAllDisplaysCheck.checked
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    font.pointSize: 10
+                    text: StreamingPreferences.autoAdjustBitrate
+                          ? qsTr("듀얼 자동 · 접속 시 두 화면 크기와 확인된 유선 링크 속도로 상한을 정합니다. 지원하는 Sunshine은 손실이 계속되면 화질을 조절합니다. 슬라이더를 움직이면 수동으로 바뀝니다.")
+                          : qsTr("듀얼 수동 · %1 Mbps로 요청합니다. 자동 조절을 다시 켜려면 기본값 버튼을 누르세요.").arg(StreamingPreferences.bitrateKbps / 1000)
+                }
+
+                Label {
+                    visible: Qt.platform.os === "windows" && spanAllDisplaysCheck.checked
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    font.pointSize: 10
+                    text: qsTr("접속 후 Ctrl+Alt+Shift+S를 누르면 설정한 전송량과 실제 수신 영상 속도를 확인할 수 있습니다.")
                 }
 
                 Label {

@@ -10,6 +10,7 @@
 #include "video/decoder.h"
 #include "audio/renderers/renderer.h"
 #include "video/overlaymanager.h"
+#include "spantransport.h"
 
 class SupportedVideoFormatList : public QList<int>
 {
@@ -120,6 +121,8 @@ public:
     {
         return m_OverlayManager;
     }
+
+    const char* spanBudgetText() const { return m_SpanBudgetText.constData(); }
 
     void flushWindowEvents();
 
@@ -250,6 +253,10 @@ private:
     StreamingPreferences* m_Preferences;
     bool m_IsFullScreen;
     bool m_SpanMode;            // Dual monitor mode is active for this session
+    bool m_SpanAutomatic = false;
+    int m_SpanLinkKbps = 0;
+    QByteArray m_SpanBudgetText;
+    SpanTransport::RepairLog m_SpanRepairLog;
     SDL_Rect m_SpanWindowRect;  // Area covering all client monitors used by dual monitor mode
     QString m_SpanClientLayout; // Client monitor layout sent to Sunshine
     SupportedVideoFormatList m_SupportedVideoFormats; // Sorted in order of descending priority

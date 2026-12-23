@@ -16,5 +16,9 @@ cl /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /UNDEBUG tests\desktop_touch_diagnost
 if not "%errorlevel%"=="0" exit /b 1
 build\touch-policy-tests\diagnostics.exe
 if not "%errorlevel%"=="0" exit /b 1
+cl /nologo /std:c++17 /EHsc /W4 /WX /utf-8 /UNDEBUG tests\span_transport_test.cpp /Fobuild\touch-policy-tests\span.obj /Febuild\touch-policy-tests\span.exe
+if not "%errorlevel%"=="0" exit /b 1
+build\touch-policy-tests\span.exe
+if not "%errorlevel%"=="0" exit /b 1
 python tests\test_desktop_touch_guards.py
 exit /b %errorlevel%
