@@ -133,6 +133,7 @@ NvHTTP::getCurrentGame(QString serverInfo)
 QString
 NvHTTP::getServerInfo(NvLogLevel logLevel, bool fastFail)
 {
+    m_AuthenticatedServerInfo = false;
     QString serverInfo;
 
     // Check if we have a pinned cert and HTTPS port for this host yet
@@ -149,6 +150,7 @@ NvHTTP::getServerInfo(NvLogLevel logLevel, bool fastFail)
                                                 logLevel);
             // Throws if the request failed
             verifyResponseStatus(serverInfo);
+            m_AuthenticatedServerInfo = true;
         }
         catch (const GfeHttpResponseException& e)
         {

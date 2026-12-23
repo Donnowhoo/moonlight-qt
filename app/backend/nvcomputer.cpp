@@ -1,3 +1,4 @@
+#include "addressrefresh.h"
 #include "nvcomputer.h"
 #include "nvapp.h"
 #include "settings/compatfetcher.h"
@@ -63,15 +64,6 @@ NvComputer::NvComputer(QSettings& settings)
     this->isSupportedServerVersion = true;
     this->externalPort = this->remoteAddress.port();
     this->activeHttpsPort = 0;
-}
-
-void NvComputer::setRemoteAddress(QHostAddress address)
-{
-    QWriteLocker lock(&this->lock);
-
-    Q_ASSERT(this->externalPort != 0);
-
-    this->remoteAddress = NvAddress(address, this->externalPort);
 }
 
 void NvComputer::serialize(QSettings& settings, bool serializeApps) const
@@ -490,6 +482,8 @@ QVector<NvAddress> NvComputer::uniqueAddresses() const
     // Start with addresses correctly ordered
     uniqueAddressList.append(activeAddress);
     uniqueAddressList.append(localAddress);
+    // A saved DDNS name follows a changed public IP. Keep the last numeric IP as a fallback.
+    if (AddressRefresh::isHostname(manualAddress)) uniqueAddressList.append(manualAddress);
     uniqueAddressList.append(remoteAddress);
     uniqueAddressList.append(ipv6Address);
     uniqueAddressList.append(manualAddress);

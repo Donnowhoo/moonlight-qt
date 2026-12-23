@@ -1,4 +1,5 @@
 #include "computermanager.h"
+#include "addressrefresh.h"
 #include "boxartmanager.h"
 #include "nvhttp.h"
 #include "nvpairingmanager.h"
@@ -29,7 +30,7 @@ public:
     }
 
 private:
-    bool tryPollComputer(QNetworkAccessManager* nam, NvAddress address, bool& changed)
+    bool tryPollComputer(QNetworkAccessManager* nam, NvAddress address, bool& changed, bool recovery = false)
     {
         NvHTTP http(address, 0, m_Computer->serverCert, !m_Computer->isNvidiaServerSoftware, nam);
 
@@ -54,8 +55,111 @@ private:
         if (stopRequested()) {
             return false;
         }
+        if (recovery && (!http.authenticatedServerInfo() || newState.pairState != NvComputer::PS_PAIRED)) {
+            return false;
+        }
+        m_CanRefresh = http.authenticatedServerInfo() && newState.pairState == NvComputer::PS_PAIRED &&
+                newState.remoteAddress.isNull();
+        m_PolledAddress = address;
         changed = m_Computer->update(newState);
         return true;
+    }
+
+    bool tryTailnet(QNetworkAccessManager* nam, bool& changed)
+    {
+#ifdef Q_OS_WIN
+        const auto now = AddressRefresh::Clock::now();
+        if (now < m_NextRecovery) return false;
+        m_NextRecovery = now + std::chrono::seconds(15);
+        QReadLocker lock(&m_Computer->lock);
+        if (m_Computer->serverCert.isNull() || m_Computer->hasCustomName) return false;
+        const auto name = m_Computer->name;
+        const auto port = m_Computer->localAddress.isNull() ? m_Computer->externalPort : m_Computer->localAddress.port();
+        lock.unlock();
+        if (!AddressRefresh::machineName(name)) return false;
+        const auto source = AddressRefresh::tailSource();
+        if (source.isNull() || stopRequested()) return false;
+        for (const auto& ip : QHostInfo::fromName(name).addresses()) {
+            if (stopRequested()) return false;
+            if (AddressRefresh::tailIp(ip) && ip != source && AddressRefresh::route(ip) == source) {
+                return tryPollComputer(nam, NvAddress(ip, port), changed, true);
+            }
+        }
+#else
+        Q_UNUSED(nam)
+        Q_UNUSED(changed)
+#endif
+        return false;
+    }
+
+    QHostAddress discoverLanAddress(const QHostAddress& peer)
+    {
+        const auto servers = QHostInfo::fromName("stun.moonlight-stream.org").addresses();
+        for (const auto& server : servers) {
+            if (!AddressRefresh::isPublicV4(server)) continue;
+            const auto source = AddressRefresh::lanSource(peer, server);
+            if (source.isNull() || stopRequested()) return {};
+            quint32 addr = 0;
+            // Keep the library's retry across multiple STUN endpoints.
+            if (LiFindExternalAddressIP4("stun.moonlight-stream.org", 3478, &addr) == 0 &&
+                    source == AddressRefresh::lanSource(peer, server)) {
+                return QHostAddress(qFromBigEndian(addr));
+            }
+            break;
+        }
+        return {};
+    }
+
+    QHostAddress verifiedDnsAddress(QNetworkAccessManager* nam, const NvComputer& pc)
+    {
+        // A DNS answer alone is not evidence that the new IP belongs to the paired PC.
+        const auto addresses = QHostInfo::fromName(pc.manualAddress.address()).addresses();
+        for (const auto& ip : addresses) {
+            if (!AddressRefresh::isPublicV4(ip)) continue;
+            if (stopRequested()) return {};
+            NvHTTP check(NvAddress(ip, pc.manualAddress.port()), pc.activeHttpsPort,
+                         pc.serverCert, !pc.isNvidiaServerSoftware, nam);
+            try {
+                const QString info = check.getServerInfo(NvHTTP::NVLL_NONE, true);
+                if (check.authenticatedServerInfo() && NvHTTP::getXmlString(info, "uniqueid") == pc.uuid &&
+                        NvHTTP::getXmlString(info, "PairStatus") == "1") return ip;
+            } catch (...) {
+                // Keep the last working value and retry later.
+            }
+            break;
+        }
+        return {};
+    }
+
+    void refreshAddress(QNetworkAccessManager* nam)
+    {
+        if (!m_CanRefresh || !m_Refresh.due(AddressRefresh::Clock::now())) return;
+
+        // Do not delay the online notification or hold locks across DNS, STUN or HTTP.
+        QReadLocker lock(&m_Computer->lock);
+        if (m_Computer->activeAddress != m_PolledAddress || m_Computer->serverCert.isNull()) return;
+        const QHostAddress peer(m_PolledAddress.address());
+        const bool lan = AddressRefresh::isPrivateV4(peer);
+        const bool dns = m_PolledAddress == m_Computer->manualAddress &&
+                AddressRefresh::isHostname(m_PolledAddress);
+        if (!lan && !dns) return;
+        const NvComputer snapshot(*m_Computer);
+        lock.unlock();
+
+        const auto ip = lan ? discoverLanAddress(peer) : verifiedDnsAddress(nam, snapshot);
+        if (!m_Refresh.finish(AddressRefresh::Clock::now(), !stopRequested(), ip)) return;
+
+        QWriteLocker writeLock(&m_Computer->lock);
+        if (stopRequested() || m_Computer->activeAddress != snapshot.activeAddress ||
+                m_Computer->serverCert != snapshot.serverCert || m_Computer->pairState != NvComputer::PS_PAIRED ||
+                m_Computer->manualAddress != snapshot.manualAddress || m_Computer->remoteAddress != snapshot.remoteAddress ||
+                m_Computer->externalPort != snapshot.externalPort) return;
+        const NvAddress remote(ip, dns ? snapshot.manualAddress.port() : snapshot.externalPort);
+        if (remote != m_Computer->remoteAddress) {
+            m_Computer->remoteAddress = remote;
+            writeLock.unlock();
+            emit computerStateChanged(m_Computer);
+        }
     }
 
     bool updateAppList(QNetworkAccessManager* nam, bool& changed)
@@ -120,6 +224,9 @@ private:
                 }
             }
 
+            // Only use MagicDNS after every stored route failed. Never save it as a public IP.
+            if (!online && !stopRequested()) online = tryTailnet(&nam, stateChanged);
+
             // A request that returned after stop is not evidence the host went offline.
             if (stopRequested()) {
                 return;
@@ -156,6 +263,8 @@ private:
                 emit computerStateChanged(m_Computer);
             }
 
+            if (online && !stopRequested()) refreshAddress(&nam);
+
             if (!waitForNextPoll()) {
                 return;
             }
@@ -166,6 +275,10 @@ signals:
    void computerStateChanged(NvComputer* computer);
 
 private:
+    AddressRefresh::Time m_NextRecovery{};
+    AddressRefresh m_Refresh;
+    NvAddress m_PolledAddress;
+    bool m_CanRefresh = false;
     NvComputer* m_Computer;
 };
 
@@ -889,11 +1002,16 @@ private:
             Q_ASSERT(http.httpsPort() != 0);
             serverInfo = fetchServerInfo(http);
             if (serverInfo.isEmpty()) {
+                delete newComputer;
                 return;
             }
 
             // Update the polled computer with the HTTPS information
             NvComputer httpsComputer(http, serverInfo);
+            if (newComputer->uuid != httpsComputer.uuid) {
+                delete newComputer;
+                return;
+            }
             newComputer->update(httpsComputer);
         }
 
@@ -906,18 +1024,6 @@ private:
                 newComputer->localAddress = m_Address;
             }
 
-            // Get the WAN IP address using STUN if we're on mDNS over IPv4
-            if (QHostAddress(newComputer->localAddress.address()).protocol() == QAbstractSocket::IPv4Protocol) {
-                quint32 addr;
-                int err = LiFindExternalAddressIP4("stun.moonlight-stream.org", 3478, &addr);
-                if (err == 0) {
-                    newComputer->setRemoteAddress(QHostAddress(qFromBigEndian(addr)));
-                }
-                else {
-                    qWarning() << "STUN failed to get WAN address:" << err;
-                }
-            }
-
             if (!m_MdnsIpv6Address.isNull()) {
                 Q_ASSERT(QHostAddress(m_MdnsIpv6Address.address()).protocol() == QAbstractSocket::IPv6Protocol);
                 newComputer->ipv6Address = m_MdnsIpv6Address;
@@ -926,12 +1032,6 @@ private:
         else {
             newComputer->manualAddress = m_Address;
         }
-
-        QHostAddress hostAddress(m_Address.address());
-        bool addressIsSiteLocalV4 =
-                hostAddress.isInSubnet(QHostAddress("10.0.0.0"), 8) ||
-                hostAddress.isInSubnet(QHostAddress("172.16.0.0"), 12) ||
-                hostAddress.isInSubnet(QHostAddress("192.168.0.0"), 16);
 
         {
             // Check if this PC already exists using opportunistic read lock
@@ -980,19 +1080,6 @@ private:
 
                 // Drop the lock before notifying
                 m_ComputerManager->m_Lock.unlock();
-
-                // If this wasn't added via mDNS but it is a RFC 1918 IPv4 address and not a VPN,
-                // go ahead and do the STUN request now to populate an external address.
-                if (!m_Mdns && addressIsSiteLocalV4 && newComputer->getActiveAddressReachability() != NvComputer::RI_VPN) {
-                    quint32 addr;
-                    int err = LiFindExternalAddressIP4("stun.moonlight-stream.org", 3478, &addr);
-                    if (err == 0) {
-                        newComputer->setRemoteAddress(QHostAddress(qFromBigEndian(addr)));
-                    }
-                    else {
-                        qWarning() << "STUN failed to get WAN address:" << err;
-                    }
-                }
 
                 // For non-mDNS clients, let them know it succeeded
                 if (!m_Mdns) {

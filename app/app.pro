@@ -208,6 +208,7 @@ SOURCES += \
 
 HEADERS += \
     SDL_compat.h \
+    backend/addressrefresh.h \
     backend/nvaddress.h \
     backend/nvapp.h \
     cli/pair.h \

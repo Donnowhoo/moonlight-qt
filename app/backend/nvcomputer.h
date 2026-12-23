@@ -44,9 +44,6 @@ public:
 
     explicit NvComputer(QSettings& settings);
 
-    void
-    setRemoteAddress(QHostAddress);
-
     bool
     update(const NvComputer& that);
 

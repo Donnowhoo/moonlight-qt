@@ -120,6 +120,8 @@ public:
     QString
     getServerInfo(NvLogLevel logLevel, bool fastFail = false);
 
+    bool authenticatedServerInfo() const { return m_AuthenticatedServerInfo; }
+
     static
     void
     verifyResponseStatus(QString xml);
@@ -200,4 +202,5 @@ private:
     QNetworkAccessManager* m_Nam;
     QSslCertificate m_ServerCert;
     bool m_UseTrueUid;
+    bool m_AuthenticatedServerInfo = false;
 };
