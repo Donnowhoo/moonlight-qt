@@ -247,7 +247,9 @@ int gestureTests()
     {
         Trace a;
         a.pair(); a.move(2, 120, 0, 15); a.down(3, 200, 0, 20);
-        a.move(9, 0, 40, 45); a.move(2, 120, 3, 55);
+        a.move(9, 0, 40, 45);
+        a.expect({G::LeftDown, G::Move, G::LeftUp});
+        a.move(2, 120, 5, 50); a.move(2, 120, 8, 55);
         assert(a.out.back().kind == G::Move && a.out.back().y == 1);
         a.up(3, 200, 0, 60); a.g.cancel(a.sink());
         a.expect({G::LeftDown, G::Move, G::LeftUp, G::MiddleDown, G::Move, G::Move, G::MiddleUp}); ++tests;
@@ -276,6 +278,39 @@ int gestureTests()
         if (failure == 4) a.down(4, 12, 12, 455);
         a.up(9, x, y, 460); a.up(2, 100 + x, y, 470); a.up(3, 200 + x, y, 480);
         a.expect({}); ++tests;
+    }
+    for (int sign : {-1, 1}) {
+        for (int drift = 0; drift <= 8; ++drift) {
+            Trace a;
+            a.pair(12);
+            a.move(9, drift * 0.5, 0, 16);
+            for (int i = 1; i <= 3; ++i) a.move(2, 100, sign * i * 8, 12 + 8*i);
+            a.expect({G::LeftDown, G::Move});
+            assert(a.out[0].x == 0 && a.out[1].y == sign*24);
+            a.up(2, 148, 73, 44);
+            a.tick(10000);
+            assert(!a.g.deciding());
+            a.down(7, 700, 540, 10001);
+            for (int i = 1; i <= 3; ++i) a.move(7, 700 + sign*i*0.5, 540, 10001 + i*8);
+            a.up(9, 0, 0, 10026); a.up(7, 0, 0, 10029);
+            a.expect({G::LeftDown, G::Move, G::Move, G::LeftUp});
+            assert(a.out[2].x == sign*1.5 && a.out[2].y == 0);
+            ++tests;
+        }
+        Trace b;
+        b.pair(203);
+        for (int i = 1; i <= 7; ++i) b.move(2, 100 + sign*i*0.5, 0, 203 + i*8);
+        b.g.cancel(b.sink());
+        b.expect({G::LeftDown, G::Move, G::LeftUp}); ++tests;
+        Trace c;
+        c.pair(205);
+        for (int j = 0; j < 20; ++j) c.move(2, 100 + (j%2 ? 6 : -6), 0, 210 + j*8);
+        c.up(2, 100, 0, 400); c.up(9, 0, 0, 403);
+        c.expect({G::RightClick}); ++tests;
+        Trace d;
+        d.triple(); d.move(3, 200, 9, 40); d.move(3, 200, 1, 44);
+        d.up(9, 0, 0, 56); d.up(2, 100, 0, 60); d.up(3, 200, 0, 65);
+        d.expect({G::Keyboard}); ++tests;
     }
     return tests;
 }

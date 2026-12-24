@@ -93,7 +93,7 @@ class DesktopTouchGuards(unittest.TestCase):
     def test_stationary_anchor_never_starts_direct_press_on_timer(self):
         policy = source("app/streaming/input/touchgestures.h")
         tick = policy.split("void tick(", 1)[1].split("void up(", 1)[0]
-        self.assertIn("waiting && uint32_t(now - motionStarted) >= 90", tick)
+        self.assertIn("waiting && uint32_t(now - motionStarted) >= waitForPair()", tick)
         self.assertNotIn("LeftDown", tick)
         self.assertNotIn("DragPolicy", source("app/streaming/input/desktoptouch.cpp"))
 

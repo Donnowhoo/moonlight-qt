@@ -76,10 +76,16 @@ public:
             // anywhere on the glass, without moving or pressing a second time.
             mode = Resume;
             last = p;
+            travel = {};
         }
         else {
             if (mode != One || device != chordDevice) chordPossible = false;
-            candidate = mode == One && uint32_t(now - started) <= 150;
+            // The leading finger on a quick two-finger swipe may already
+            // have crossed the smaller pointing threshold.
+            const auto delay=uint32_t(now-started);
+            candidate = (mode == One && delay <= 150) ||
+                        (mode == Pointing && delay <= 90 && fingers[0].peak>pointSlop && fingers[0].peak <= 14);
+            travel = {};
             pending = false;
             fingers[0].rebase();
             last = center();
@@ -91,8 +97,10 @@ public:
     template<class Sink> void motion(int id, Point p, uint32_t now, Sink sink) {
         auto f = find(id);
         if (!f) return;
+        if ((mode==Pair || mode==Resume) && f==&fingers[1])
+            travel.observe(f->start,f->point,p);
         f->update(p);
-        if (f->peak > slop) chordPossible = false;
+        if (f->peak > chordSlop) chordPossible = false;
         switch (mode) {
         case One: case Pointing:
             if (f->peak > slop && distance(last, p) > 0) {
@@ -101,10 +109,13 @@ public:
                 cursor = last = p;
             }
             break;
-        case Pair: classify(now, sink); break;
+        case Pair:
+            classify(now, sink);
+            break;
         case Scroll: scroll(now, sink); break;
         case Drag: case Resume:
-            if (f == &fingers[1] && (mode == Drag || f->peak > slop)) {
+            if (f == &fingers[1] && (mode == Drag || f->peak > resumeSlop ||
+                    (f->peak>=1.5 && travel.directed(2)))) {
                 mode = Drag;
                 move(p, sink);
             }
@@ -114,8 +125,8 @@ public:
                 mode = Editing;
                 break;
             }
-            if (f->peak > slop) threeTap = false;
-            if (distance(last, center()) >= threshold) {
+            if (f->peak > chordSlop) threeTap = false;
+            if (distance(last, center()) >= threshold && sharedThreeMotion()) {
                 mode = Middle;
                 sink(Output{MiddleDown, last.x, last.y});
                 move(center(), sink);
@@ -125,13 +136,13 @@ public:
         case Four:
             if (count == 4) adjust(sink);
             break;
-        case ThreeEnd: if (f->peak > slop) threeTap = false; break;
+        case ThreeEnd: if (f->peak > chordSlop) threeTap = false; break;
         default: break;
         }
     }
 
     template<class Sink> void tick(uint32_t now, Sink sink) {
-        if (waiting && uint32_t(now - motionStarted) >= 90) classify(now, sink);
+        if (waiting && uint32_t(now - motionStarted) >= waitForPair()) classify(now, sink);
     }
 
     template<class Sink> void up(int id, Point p, uint32_t now, Sink sink,
@@ -144,11 +155,13 @@ public:
             edit(sink);
             mode = Suppressed;
         }
+        const bool returned=f->peak<=chordSlop && distance(f->start,f->point)<=pointSlop &&
+                            distance(f->start,p)<=slop;
         f->update(p);
         if (mode == Four) {
             // Keep the whole chord local until all four have lifted.
             haveTap = false;
-            if (f->peak > slop || uint32_t(now - firstDown) > 300) chordPossible = false;
+            if ((f->peak > slop && !returned) || uint32_t(now - firstDown) > 300) chordPossible = false;
             *f = fingers[--count];
             if (!count) {
                 mode = Idle;
@@ -181,7 +194,8 @@ public:
             sink(Output{Tap, target.x, target.y});
         }
         else if (holding()) {
-            if (mode == Drag && f == &fingers[1]) move(p, sink);
+            // Rolling off the glass changes the measured contact center.
+            // Keep the last motion point on lift, also for the next grip.
             if (f == &fingers[0]) {
                 release(sink);
                 mode = Suppressed;
@@ -195,7 +209,8 @@ public:
                     mode = Held;
                 }
                 else {
-                    if (f->peak <= slop) sink(Output{RightClick, cursor.x, cursor.y});
+                    if (f->peak <= slop && !(candidate && f->vertical() && fingers[0].vertical()))
+                        sink(Output{RightClick, cursor.x, cursor.y});
                     fingers[0].rebase();
                     last = fingers[0].point;
                     mode = Pointing;
@@ -205,14 +220,11 @@ public:
         }
         else if (mode == Scroll || mode == Middle) {
             if (mode == Scroll) sink(Output{ScrollEnd});
-            else {
-                move(center(), sink);
-                release(sink);
-            }
+            else release(sink);
             mode = Suppressed;
         }
         else if (mode == Three || mode == ThreeEnd) {
-            if (f->peak > slop) threeTap = false;
+            if (f->peak > slop && !returned) threeTap = false;
             mode = ThreeEnd;
         }
         *f = fingers[--count];
@@ -234,7 +246,37 @@ public:
 private:
     enum Mode { Idle, One, Pointing, Pair, Scroll, Drag, Held, Resume,
                 Three, Middle, Editing, ThreeEnd, Four, Suppressed } mode = Idle;
-    static constexpr double slop = 8, threshold = 12;
+    static constexpr double slop = 8, chordSlop = 10, threshold = 12;
+    static constexpr double pointSlop = 4, resumeSlop = 4.25, dragSlop = 6;
+    // Count distinct outward steps, not repeated contact reports. A reversal
+    // must not add up to a deliberate stroke when tapping with a shaky hand.
+    struct Travel {
+        unsigned steps=0;
+        double length=0, reach=0;
+        void observe(Point origin,Point before,Point p) {
+            if(p.x==before.x && p.y==before.y)return;
+            const double r=distance(origin,p);
+            length+=distance(before,p);
+            if(r>reach && steps<3)++steps;
+            else if(r<reach){steps=0;length=r;}
+            reach=r;
+        }
+        bool directed(unsigned minimum,double straightness=0.83) const {
+            return steps>=minimum && reach>=straightness*length;
+        }
+    } travel;
+    uint32_t waitForPair() const {
+        // Wait for a possible scroll after a single vertical report.
+        // Shorten only after consistent travel by the steering finger.
+        const auto& a = fingers[0];
+        const auto& b = fingers[1];
+        if (!travel.directed(2)) return 90u;
+        if (a.dy()*b.dy() <= 0 || std::abs(b.dy()) < 0.8*std::abs(b.dx())) return 16u;
+        const double joint = std::abs(a.dy());
+        const double share = joint/std::max(1., travel.reach);
+        const double support = std::clamp((joint-2.)*0.5,0.,1.)*std::clamp(share*2.,0.,1.);
+        return 16u + uint32_t(std::lround(74.*support));
+    }
     static double distance(Point a, Point b) { return std::hypot(a.x - b.x, a.y - b.y); }
     struct Contact {
         int id;
@@ -273,11 +315,32 @@ private:
         }
         return {sum.x / count, sum.y / count};
     }
-    // Estimate rotation around the moving centroid. SDL delivers four separate
-    // updates, so reject partial translations and non-rigid shapes before locking.
+    bool sharedThreeMotion() const {
+        const Point c=center();
+        const double dx=c.x-last.x,dy=c.y-last.y;
+        const double minimum=pointSlop*std::hypot(dx,dy);
+        unsigned votes=0;
+        for(unsigned i=0;i<3;++i)
+            if(fingers[i].dx()*dx+fingers[i].dy()*dy>=minimum)++votes;
+        return votes>=2;
+    }
+    // Discard the two extremes of the measured translation. With four
+    // fingers this averages the middle pair. With three it gives the median.
+    double sharedAxis(bool vertical) const {
+        double lo=0,hi=0,total=0;
+        for(unsigned i=0;i<count;++i) {
+            const double v=vertical?fingers[i].dy():fingers[i].dx();
+            if(!i || v<lo)lo=v;
+            if(!i || v>hi)hi=v;
+            total+=v;
+        }
+        return (total-lo-hi)/(count-2);
+    }
+    // Estimate rotation around the moving centroid. SDL delivers four
+    // separate updates, so reject partial translations before locking.
     template<class Sink> void adjust(Sink sink) {
         const Point c = center();
-        const double dx = c.x - chordCenter.x, dy = c.y - chordCenter.y;
+        const double dx=sharedAxis(false),dy=sharedAxis(true);
         double dot = 0, cross = 0, radius2 = 0, current2 = 0;
         int moving = 0;
         for (const auto& f : fingers) {
@@ -293,9 +356,9 @@ private:
         const double fit = std::hypot(dot, cross);
         const double angle = std::atan2(cross, dot);
         const double degrees = 180.0 / 3.141592653589793;
+        const double error=std::sqrt(std::max(0.,(radius2+current2-2*fit)/4));
         if (control == Undecided) {
             if (moving < 3 || fit < 0.7 * radius2 || fit > 1.3 * radius2) return;
-            const double error = std::sqrt((std::max)(0.0, (radius2 + current2 - 2 * fit) / 4));
             const double arc = std::abs(angle) * std::sqrt(radius2 / 4);
             if (std::abs(angle) * degrees >= 10 && arc >= 1.15 * std::hypot(dx, dy) &&
                     error < 0.7 * arc) {
@@ -316,7 +379,7 @@ private:
         // motion and let the user reverse direction without lifting.
         double value = (control == Vertical ? -dy : dx) / 22;
         if (control == Turn) {
-            if (fit < 0.5 * radius2) return;
+            if (fit < 0.5 * radius2 || error>std::max(12.,std::sqrt(radius2)*0.17)) return;
             rotation += std::remainder((angle - lastAngle) * degrees, 360.0);
             lastAngle = angle;
             value = rotation / 6;
@@ -354,22 +417,31 @@ private:
     template<class Sink> void classify(uint32_t now, Sink sink) {
         const auto& a = fingers[0];
         const auto& b = fingers[1];
-        pending = a.peak < threshold && b.peak >= threshold;
-        stroke = b.point;
-        if (pending && std::abs(b.dx()) > std::abs(b.dy()) * 1.25) candidate = false;
+        // A deliberately placed first finger needs no scroll joining delay.
+        // Reject an isolated noisy sample that is still inside tap slop.
+        const bool deliberate=travel.directed(3,0.94) && travel.reach>=(candidate?4.5:3.5);
+        const bool moving=deliberate ||
+            (travel.reach>=dragSlop && (b.peak>slop || travel.directed(2,0.92)));
+        pending=moving && (a.peak<threshold || (!candidate && a.peak<b.peak*0.35));
+        stroke=b.point;
+        if (pending && b.peak >= threshold && std::abs(b.dx()) > std::abs(b.dy())*1.25)
+            candidate = false;
         if (candidate) {
-            if (!waiting && (a.peak > slop || b.peak > slop)) {
+            if (!waiting && (a.peak > slop || b.peak >= dragSlop || pending)) {
                 waiting = true;
                 motionStarted = now;
             }
             uint32_t elapsed = now - motionStarted;
-            if (waiting && elapsed <= 90 && a.vertical() && b.vertical() && a.dy() * b.dy() > 0) {
+            if (waiting && a.vertical() && b.vertical() && a.dy() * b.dy() > 0) {
                 waiting = false;
                 mode = Scroll;
                 scroll(now, sink);
                 return;
             }
-            if (!waiting || elapsed < 90) return;
+            if (!waiting || elapsed < waitForPair()) return;
+            // If the leading finger moved first, keep the pair eligible
+            // for a scroll until motion on the second finger arrives.
+            if(!pending && a.peak>3){waiting=false;return;}
             candidate = false;
         }
         waiting = false;
@@ -377,8 +449,7 @@ private:
     }
     template<class Sink> void edit(Sink sink) const {
         // Commit on lift, only if all three moved together along a clear axis.
-        Point c = center();
-        double x = c.x - last.x, y = c.y - last.y;
+        double x=sharedAxis(false),y=sharedAxis(true);
         bool horizontal = std::abs(x) > std::abs(y);
         double major = horizontal ? x : y;
         if (std::abs(major) < 48 || std::abs(major) < 1.5 * std::abs(horizontal ? y : x)) return;
