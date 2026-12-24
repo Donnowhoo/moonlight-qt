@@ -317,11 +317,15 @@ int SdlInputHandler::desktopTouchWaitMillis() const
     return 1000;
 }
 
-void SdlInputHandler::pollDesktopTouch()
+bool SdlInputHandler::pollDesktopTouch()
 {
 #ifdef Q_OS_WIN32
-    if (m_DesktopTouch) m_DesktopTouch->tick();
+    if (m_DesktopTouch) {
+        m_DesktopTouch->tick();
+        return m_DesktopTouch->disconnectRequested();
+    }
 #endif
+    return false;
 }
 
 void SdlInputHandler::finishDesktopTouchClick()

@@ -4,6 +4,7 @@
 #ifdef Q_OS_WIN32
 #include "SDL_compat.h"
 #include "touchpolicy.h"
+#include "locallevels.h"
 #include "kineticscroll.h"
 #include <map>
 #include "touchgestures.h"
@@ -29,6 +30,8 @@ public:
     bool finger(SDL_TouchFingerEvent* event);
     void observeFinger(SDL_TouchFingerEvent* event, bool direct);
     void tick();
+    bool disconnectRequested() const { return m_DisconnectRequested; }
+    bool consumePromptInput(const SDL_Event& event);
     void reset();
     void cancelGesture(const char* reason = "action");
     void physicalKey(short key, char action, char modifiers, char flags);
@@ -36,13 +39,17 @@ public:
     void finishClick() { if (!m_MultiButton) clearOneShot(); }
     int waitMillis() const {
         if (m_Scroll.active() || m_Gestures.deciding()) return 8;
-        return m_Toolbar || m_MultiButton ? 100 : 1000;
+        if (m_Change || m_BrightnessDelta || m_VolumeDelta) return 33;
+        return m_Toolbar || m_MultiButton || m_Confirming || m_LevelPopup ? 100 : 1000;
     }
 private:
     static void SDLCALL observeWindowsMessage(void*, void*, unsigned int, Uint64, Sint64);
     static LRESULT CALLBACK windowProc(HWND, UINT, WPARAM, LPARAM);
     void pointer(int phase, int x, int y);
     void paint();
+    void showLevel(const wchar_t* label, int value);
+    void updateLevels(uint32_t now);
+    void clearLevels();
     void layout();
     void savePosition();
     void action(int index);
@@ -60,6 +67,12 @@ private:
     SDL_Window* m_Window;
     HWND m_Owner = nullptr;
     HWND m_Bar = nullptr;
+    HWND m_LevelPopup = nullptr;
+    HFONT m_LevelFont = nullptr;
+    std::shared_ptr<LocalLevelChange> m_Change;
+    int m_BrightnessDelta = 0, m_VolumeDelta = 0;
+    uint32_t m_LevelShown = 0, m_LastChange = 0;
+    bool m_TouchRegistered = false;
     bool m_Toolbar, m_AbsoluteTouch;
     int m_StreamWidth, m_StreamHeight;
     DesktopTouch::KeyOwners m_Keys;
@@ -76,6 +89,8 @@ private:
     bool m_Blocked = false, m_RightNext = false, m_Braking = false;
     unsigned m_PhysicalButtons = 0;
     bool m_KeyboardFailed = false;
+    bool m_Confirming = false, m_DisconnectRequested = false;
+    POINT m_PromptAnchor{};
     bool m_Testing = false;
     unsigned m_TestNative = 0, m_TestContacts = 0;
     const wchar_t* m_TestResult = L"";

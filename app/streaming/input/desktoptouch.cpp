@@ -2,6 +2,7 @@
 
 #ifdef Q_OS_WIN32
 #include "input.h"
+#include "streaming/session.h"
 #include "streaming/streamutils.h"
 #include <Limelight.h>
 #include <SDL_syswm.h>
@@ -23,6 +24,7 @@ const wchar_t* labels[] = {
 };
 constexpr unsigned modifierKeys[] = {0xA2, 0xA0, 0xA4};
 constexpr int buttonCount = sizeof(labels) / sizeof(labels[0]);
+enum { AskDisconnect = buttonCount, KeepStreaming, DisconnectOnly };
 }
 
 DesktopTouchController::DesktopTouchController(SdlInputHandler& input, SDL_Window* window,
@@ -62,7 +64,8 @@ DesktopTouchController::DesktopTouchController(SdlInputHandler& input, SDL_Windo
         m_Input.writeDesktopTouchDiagnostic(QString("Desktop touch input: toolbar-window failure=%1").arg(GetLastError()));
         return;
     }
-    if (!RegisterTouchWindow(m_Bar, 0))
+    m_TouchRegistered = RegisterTouchWindow(m_Bar, 0) != FALSE;
+    if (!m_TouchRegistered)
         m_Input.writeDesktopTouchDiagnostic(QString("Desktop touch input: toolbar-registration failure=%1").arg(GetLastError()));
     SDL_SetWindowsMessageHook(observeWindowsMessage, this);
     m_MessageObserverInstalled = true;
@@ -233,6 +236,11 @@ void DesktopTouchController::cancelGesture(const char* reason)
 
 void DesktopTouchController::reset()
 {
+    clearLevels();
+    if (m_Confirming) {
+        m_Confirming = false;
+        m_LayoutDirty = true;
+    }
     cancelGesture("reset-or-focus");
     m_ContactIds.clear();
     m_NextContact = 0;
@@ -296,6 +304,10 @@ void DesktopTouchController::multiAction(DesktopTouch::TouchGestures::Output out
         case G::MiddleDown: m_TestResult = L"\uac00\uc6b4\ub370 \ub04c\uae30"; break;
         case G::Wheel: m_TestResult = L"\uc2a4\ud06c\ub864"; break;
         case G::Keyboard: m_TestResult = labels[2]; break;
+        case G::ConfirmDisconnect: m_TestResult = L"4 x 2"; break;
+        case G::Volume: m_TestResult = L"\uc74c\ub7c9"; break;
+        case G::Brightness: m_TestResult = L"\ubc1d\uae30"; break;
+        case G::VideoGamma: m_TestResult = L"\uc601\uc0c1 \uac10\ub9c8"; break;
         case G::Copy: m_TestResult = labels[3]; break;
         case G::Paste: m_TestResult = labels[4]; break;
         case G::Undo: m_TestResult = labels[5]; break;
@@ -319,6 +331,27 @@ void DesktopTouchController::multiAction(DesktopTouch::TouchGestures::Output out
     if ((output.kind == G::Copy || output.kind == G::Paste || output.kind == G::Undo ||
          output.kind == G::SelectAll) && modifiers()) return;
     switch (output.kind) {
+    case G::Volume:
+        m_VolumeDelta = std::clamp(m_VolumeDelta + int(output.dx) * 2, -100, 100);
+        return;
+    case G::Brightness:
+        m_BrightnessDelta = std::clamp(m_BrightnessDelta + int(output.dx) * 5, -100, 100);
+        return;
+    case G::VideoGamma: {
+        auto* session = Session::get();
+        if (!session || !session->videoGammaAvailable) {
+            showLevel(L"\uc601\uc0c1 \uac10\ub9c8", -1);
+            return;
+        }
+        int gamma = DesktopTouch::adjustPercent(session->videoGammaPercent, int(output.dx) * 5, 60, 180);
+        session->videoGammaPercent = gamma;
+        showLevel(L"\uc601\uc0c1 \uac10\ub9c8", gamma);
+        return;
+    }
+    case G::ConfirmDisconnect:
+        m_PromptAnchor = {LONG(output.x * m_Cell / 56.0), LONG(output.y * m_Cell / 56.0)};
+        m_Actions.push_back(AskDisconnect);
+        return;
     case G::Keyboard: m_Actions.push_back(2); return;
     case G::Copy: m_Actions.push_back(3); return;
     case G::Paste: m_Actions.push_back(4); return;
@@ -411,7 +444,7 @@ bool DesktopTouchController::finger(SDL_TouchFingerEvent* event)
             InvalidateRect(m_Bar, nullptr, FALSE);
         }
         m_MaxContacts = std::max(m_MaxContacts, static_cast<unsigned>(m_ContactIds.size()));
-        if (!ready() || m_PhysicalButtons || m_PointerActive || m_ContactIds.size() > 3) {
+        if (!ready() || m_PhysicalButtons || m_PointerActive || m_ContactIds.size() > 4) {
             if (GetForegroundWindow() == m_Owner && !m_Input.isCaptureActive())
                 m_Input.setCaptureActive(true); // Recapture without an unintended click.
             cancelGesture("unavailable-or-extra-contact");
@@ -427,7 +460,7 @@ bool DesktopTouchController::finger(SDL_TouchFingerEvent* event)
         double scale = m_Cell / 56.0;
         DesktopTouch::TouchGestures::Point point{event->x * w / scale, event->y * h / scale};
         auto sink = [this, now](DesktopTouch::TouchGestures::Output o) { multiAction(o, now); };
-        if (down) m_Gestures.down(it->second, point, now, sink);
+        if (down) m_Gestures.down(it->second, point, now, sink, event->touchId);
         else if (event->type == SDL_FINGERUP) {
             const DesktopTouch::TouchGestures::TapSurface surface{event->touchId, w, h, m_Cell};
             const bool directLeft = m_AbsoluteTouch && !m_RightNext && !m_Braking && !m_Testing && !modifiers();
@@ -442,6 +475,67 @@ bool DesktopTouchController::finger(SDL_TouchFingerEvent* event)
     return true;
 }
 
+void DesktopTouchController::clearLevels()
+{
+    if (m_Change) m_Change->cancelled = true;
+    m_Change.reset();
+    m_VolumeDelta = m_BrightnessDelta = 0;
+    if (m_LevelPopup) DestroyWindow(m_LevelPopup);
+    if (m_LevelFont) DeleteObject(m_LevelFont);
+    m_LevelPopup = nullptr;
+    m_LevelFont = nullptr;
+}
+
+void DesktopTouchController::showLevel(const wchar_t* label, int value)
+{
+    if (!m_LevelPopup) {
+        // A click-through, non-activating readout. Never intercept the next tap.
+        m_LevelPopup = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            L"STATIC", L"", WS_POPUP | SS_CENTER | SS_CENTERIMAGE, 0, 0, 1, 1,
+            m_Owner, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!m_LevelPopup) return;
+        SetLayeredWindowAttributes(m_LevelPopup, 0, 225, LWA_ALPHA);
+        m_LevelFont = CreateFontW(-m_Cell / 3, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH, L"Malgun Gothic");
+        SendMessageW(m_LevelPopup, WM_SETFONT, reinterpret_cast<WPARAM>(m_LevelFont), FALSE);
+        MONITORINFO monitor{};
+        monitor.cbSize = sizeof(monitor);
+        GetMonitorInfoW(MonitorFromWindow(m_Owner, MONITOR_DEFAULTTONEAREST), &monitor);
+        RECT owner{}, region{};
+        GetWindowRect(m_Owner, &owner);
+        if (!IntersectRect(&region, &owner, &monitor.rcWork)) region = owner;
+        SetWindowPos(m_LevelPopup, HWND_TOP, (region.left + region.right) / 2 - 2 * m_Cell,
+                     region.top + m_Cell / 2, 4 * m_Cell, m_Cell, SWP_NOACTIVATE);
+    }
+    wchar_t text[64];
+    if (value < 0) swprintf_s(text, L"%s \uc0ac\uc6a9 \ubd88\uac00", label);
+    else swprintf_s(text, L"%s  %d%%", label, value);
+    SetWindowTextW(m_LevelPopup, text);
+    ShowWindow(m_LevelPopup, SW_SHOWNOACTIVATE);
+    m_LevelShown = SDL_GetTicks();
+}
+
+void DesktopTouchController::updateLevels(uint32_t now)
+{
+    // Coalesce long strokes. COM and WMI must not stall rendering or input.
+    if (m_Change) {
+        int result = m_Change->result;
+        if (result == LocalLevelChange::Pending) return;
+        showLevel(m_Change->volume ? L"\uae30\uae30 \uc74c\ub7c9" : L"\ud654\uba74 \ubc1d\uae30", result);
+        m_Change.reset();
+    }
+    if (m_VolumeDelta || m_BrightnessDelta) {
+        const bool volume = m_VolumeDelta != 0;
+        if (uint32_t(now - m_LastChange) < (volume ? 45u : 100u)) return;
+        int& delta = volume ? m_VolumeDelta : m_BrightnessDelta;
+        m_Change = LocalLevelChange::start(m_Owner, volume, delta);
+        delta = 0;
+        m_LastChange = now;
+    }
+    else if (m_LevelPopup && uint32_t(SDL_GetTicks() - m_LevelShown) >= 900) clearLevels();
+}
+
 void DesktopTouchController::tick()
 {
     logInputDiagnostics();
@@ -453,6 +547,7 @@ void DesktopTouchController::tick()
         if (!available) reset();
     }
     if (available) {
+        if (m_Change || m_VolumeDelta || m_BrightnessDelta || m_LevelPopup) updateLevels(now);
         // Process already queued contacts before a deadline or coasting frame.
         bool pendingTouch = (m_Gestures.deciding() || m_Scroll.active()) &&
                             SDL_HasEvents(SDL_FINGERDOWN, SDL_FINGERMOTION);
@@ -481,8 +576,39 @@ void DesktopTouchController::tick()
     }
 }
 
+bool DesktopTouchController::consumePromptInput(const SDL_Event& event)
+{
+    if (!m_Confirming) return false;
+    switch (event.type) {
+    case SDL_KEYDOWN:
+        if (event.key.keysym.sym == SDLK_ESCAPE) m_Actions.push_back(KeepStreaming);
+        return true;
+    case SDL_KEYUP: case SDL_TEXTINPUT: case SDL_TEXTEDITING:
+    case SDL_FINGERDOWN: case SDL_FINGERMOTION: case SDL_FINGERUP:
+    case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP: case SDL_MOUSEMOTION: case SDL_MOUSEWHEEL:
+        return true;
+    default:
+        return false; // Keep pumping frames, focus changes and connection events.
+    }
+}
+
 void DesktopTouchController::action(int index)
 {
+    if (m_Confirming) {
+        if (index == DisconnectOnly || index == KeepStreaming) {
+            reset();
+            m_DisconnectRequested = index == DisconnectOnly;
+        }
+        return;
+    }
+    if (index == AskDisconnect && !m_Testing && !m_PointerActive && m_ContactIds.empty()) {
+        m_Input.raiseAllKeys();
+        m_Confirming = true;
+        m_LayoutDirty = true;
+        InvalidateRect(m_Bar, nullptr, FALSE);
+        return;
+    }
+    if (index >= buttonCount) return;
     if (index == 0) return;
     if (index == 26) {
         cancelGesture("gesture-test");
@@ -571,6 +697,7 @@ void DesktopTouchController::layout()
     ClientToScreen(m_Owner, &origin);
     // Stay on an actual monitor even when the stream spans a canvas with gaps.
     POINT anchor{origin.x + LONG(m_X * owner.right), origin.y + LONG(m_Y * owner.bottom)};
+    if (m_Confirming) anchor = {origin.x + m_PromptAnchor.x, origin.y + m_PromptAnchor.y};
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
     GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &mi);
@@ -593,6 +720,12 @@ void DesktopTouchController::layout()
     int height = ((count + m_Columns - 1) / m_Columns) * m_Cell;
     int x = std::clamp(int(anchor.x), int(available.left), std::max(int(available.left), int(available.right) - width));
     int y = std::clamp(int(anchor.y), int(available.top), std::max(int(available.top), int(available.bottom) - height));
+    if (m_Confirming) {
+        width = std::min(6 * m_Cell, int(available.right - available.left));
+        height = std::min(2 * m_Cell, int(available.bottom - available.top));
+        x = int(available.left + (available.right - available.left - width) / 2);
+        y = int(available.top + (available.bottom - available.top - height) / 2);
+    }
     RECT current{};
     GetWindowRect(m_Bar, &current);
     if (current.left != x || current.top != y || current.right - current.left != width || current.bottom - current.top != height) {
@@ -600,7 +733,7 @@ void DesktopTouchController::layout()
         SetWindowPos(m_Bar, HWND_TOP, x, y, width, height, SWP_NOACTIVATE);
         InvalidateRect(m_Bar, nullptr, FALSE);
     }
-    bool visible = (m_Toolbar || m_MultiButton) && GetForegroundWindow() == m_Owner && !IsIconic(m_Owner);
+    bool visible = (m_Confirming || m_Toolbar || m_MultiButton) && GetForegroundWindow() == m_Owner && !IsIconic(m_Owner);
     if (visible != (IsWindowVisible(m_Bar) != FALSE))
         ShowWindow(m_Bar, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
 }
@@ -624,6 +757,10 @@ int DesktopTouchController::hit(int x, int y) const
     RECT r{};
     GetClientRect(m_Bar, &r);
     if (x < 0 || y < 0 || x >= r.right || y >= r.bottom) return -1;
+    if (m_Confirming) {
+        int button = DesktopTouch::promptButton(x, y, r.right, r.bottom, m_Cell / 8);
+        return button < 0 ? -1 : (button ? DisconnectOnly : KeepStreaming);
+    }
     if (m_Testing) return 26;
     int index = (y / m_Cell) * m_Columns + x / m_Cell;
     return index < (m_Toolbar ? (m_Collapsed || m_Testing ? 6 : buttonCount) : 2) ? index : -1;
@@ -650,7 +787,8 @@ void DesktopTouchController::pointer(int phase, int x, int y)
         POINT point{x, y};
         ClientToScreen(m_Bar, &point);
         int dx = point.x - m_DragStart.x, dy = point.y - m_DragStart.y;
-        m_PointerMoved |= dx * dx + dy * dy > 100;
+        const int tolerance = m_Confirming ? m_Cell / 4 : 10;
+        m_PointerMoved |= dx * dx + dy * dy > tolerance * tolerance;
         if (phase == 1 && m_Pressed == 0 && m_PointerMoved) {
             SetWindowPos(m_Bar, nullptr, m_StartRect.left + dx, m_StartRect.top + dy,
                          0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -684,6 +822,22 @@ void DesktopTouchController::paint()
     auto oldFont = SelectObject(dc, font);
     SetBkMode(dc, TRANSPARENT);
     int count = m_Toolbar ? (m_Collapsed || m_Testing ? 6 : buttonCount) : 2;
+    if (m_Confirming) {
+        count = 0;
+        RECT title{0, 0, all.right, all.bottom / 2};
+        SetTextColor(dc, RGB(246, 247, 250));
+        DrawTextW(dc, L"\uc774 \uae30\uae30\uc758 \uc6d0\uaca9 \uc5f0\uacb0\uc744 \ub04a\uc744\uae4c\uc694?", -1, &title, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        const int gap = m_Cell / 8;
+        for (int i = 0; i < 2; ++i) {
+            RECT button{all.right * i / 2 + gap, all.bottom / 2, all.right * (i + 1) / 2 - gap, all.bottom - gap};
+            const int actionId = i ? DisconnectOnly : KeepStreaming;
+            HBRUSH brush = CreateSolidBrush(m_Pressed == actionId ? RGB(68, 100, 146) :
+                                           (i ? RGB(170, 55, 60) : RGB(60, 70, 84)));
+            FillRect(dc, &button, brush);
+            DeleteObject(brush);
+            DrawTextW(dc, i ? L"\uc5f0\uacb0 \ub04a\uae30" : L"\ucde8\uc18c", -1, &button, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+    }
     if (m_Testing) {
         wchar_t status[160];
         swprintf_s(status, L"\ud130\uce58 \ud655\uc778  \u00b7  Windows %u  /  Moonlight %u\n%s  \u00b7  \uc5ec\uae30\ub97c \ub20c\ub7ec \uc885\ub8cc",
@@ -757,7 +911,8 @@ LRESULT CALLBACK DesktopTouchController::windowProc(HWND hwnd, UINT msg, WPARAM 
     case WM_LBUTTONUP:
         // WM_TOUCH handles touch and pen. Their promoted mouse messages must
         // never take capture or start a second toolbar contact.
-        if (DesktopTouch::isPointerPromotedMouse(static_cast<uintptr_t>(GetMessageExtraInfo()))) return 0;
+        if (self->m_TouchRegistered &&
+            DesktopTouch::isPointerPromotedMouse(static_cast<uintptr_t>(GetMessageExtraInfo()))) return 0;
         if (msg == WM_LBUTTONDOWN) {
             SetCapture(hwnd);
             self->pointer(0, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));

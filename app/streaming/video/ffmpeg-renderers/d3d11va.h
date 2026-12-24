@@ -94,6 +94,7 @@ private:
 
     bool m_AllowTearing;
 
+    int m_BoundGammaPercent = -1;
     std::array<Microsoft::WRL::ComPtr<ID3D11PixelShader>, PixelShaders::_COUNT> m_VideoPixelShaders;
     Microsoft::WRL::ComPtr<ID3D11Buffer> m_VideoVertexBuffer;
 

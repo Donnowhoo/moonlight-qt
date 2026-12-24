@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QSemaphore>
+#include <atomic>
 #include <QQuickWindow>
 
 #include <Limelight.h>
@@ -123,6 +124,12 @@ public:
     }
 
     const char* spanBudgetText() const { return m_SpanBudgetText.constData(); }
+
+#ifdef Q_OS_WIN32
+    // The input and render threads share only the session-local SDR correction.
+    std::atomic<int> videoGammaPercent{100};
+    std::atomic<bool> videoGammaAvailable{false};
+#endif
 
     void flushWindowEvents();
 
@@ -278,6 +285,7 @@ private:
     int m_FlushingWindowEventsRef;
     QStringList m_LaunchWarnings;
     bool m_ShouldExit;
+    bool m_DisconnectOnly = false;
 
     bool m_AsyncConnectionSuccess;
     int m_PortTestResults;

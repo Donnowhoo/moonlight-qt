@@ -12,6 +12,38 @@ def source(name):
 
 
 class DesktopTouchGuards(unittest.TestCase):
+    def test_four_contacts_stay_local(self):
+        code = source("app/streaming/input/desktoptouch.cpp")
+        self.assertIn("m_ContactIds.size() > 4", code)
+        actions = code.split("void DesktopTouchController::multiAction", 1)[1].split("if (m_AbsoluteTouch &&", 1)[0]
+        probe, real = actions.split("if (output.kind == G::Tap && m_Braking)", 1)
+        for kind in ("ConfirmDisconnect", "Brightness", "VideoGamma", "Volume"):
+            self.assertIn("case G::" + kind, probe)
+            self.assertIn("return;", real.split("case G::" + kind, 1)[1].split("case G::", 1)[0])
+        self.assertNotIn("LiSend", actions)
+        native = source("app/streaming/input/locallevels.cpp")
+        for guard in ("GetForegroundWindow() == owner", "job.cancelled", "eRender, eMultimedia",
+                      "internalPanel(", "WmiMonitorBrightnessMethods", "if (match) return {}"):
+            self.assertIn(guard, native)
+        for forbidden in ("LiSend", "SendInput", "SetDeviceGammaRamp", "SetMute(", "ShellExecute"):
+            self.assertNotIn(forbidden, native)
+
+    def test_confirm_client_only_without_quitting_host(self):
+        code = source("app/streaming/input/desktoptouch.cpp")
+        self.assertIn("m_DisconnectRequested = index == DisconnectOnly", code)
+        self.assertIn("SDLK_ESCAPE", code)
+        session = source("app/streaming/session.cpp")
+        self.assertIn("m_InputHandler->consumePromptInput(event)", session)
+        self.assertIn("!m_Session->m_DisconnectOnly &&", session)
+        self.assertIn("m_DisconnectOnly = true;", session)
+
+    def test_gamma_uses_only_video_shaders(self):
+        for shader in ("d3d11_yuv420_pixel.hlsl", "d3d11_yuv444_pixel_end.hlsli"):
+            self.assertIn("inverseGamma != 1.0", source("app/shaders/" + shader))
+        self.assertNotIn("inverseGamma", source("app/shaders/d3d11_overlay_pixel.hlsl"))
+        for fmt in ("yuv420", "ayuv", "y410"):
+            self.assertIn(b"inverseGamma", (ROOT / f"app/shaders/d3d11_{fmt}_pixel.fxc").read_bytes())
+
     def test_settings_default_off(self):
         prefs = source("app/settings/streamingpreferences.cpp")
         for name in ("desktoptouchtoolbar", "desktoptouchdrag"):

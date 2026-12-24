@@ -11,7 +11,8 @@ namespace DesktopTouch {
 class TouchGestures {
 public:
     enum Kind { Tap, PointTo, LeftDown, LeftUp, MiddleDown, MiddleUp, Move,
-                Wheel, ScrollEnd, RightClick, Keyboard, Copy, Paste, SelectAll, Undo };
+                Wheel, ScrollEnd, RightClick, Keyboard, Copy, Paste, SelectAll, Undo,
+                ConfirmDisconnect, Volume, Brightness, VideoGamma };
     struct Point { double x = 0, y = 0; };
     struct TapSurface {
         int64_t device;
@@ -29,27 +30,45 @@ public:
     };
 
     bool deciding() const { return waiting; }
-    void forgetTap() { haveTap = false; }
-    template<class Sink> void down(int id, Point p, uint32_t now, Sink sink) {
+    void forgetTap() { haveTap = fourArmed = chordPossible = false; }
+    template<class Sink> void down(int id, Point p, uint32_t now, Sink sink, int64_t device = 0) {
         if (find(id) || mode == Suppressed || mode == ThreeEnd) return;
         waiting = false;
         if (count == fingers.size()) {
+            forgetTap();
             release(sink);
             mode = Suppressed;
             return;
         }
         fingers[count++] = {id, p, p, 0};
         if (count == 1) {
+            if (device != chordDevice || uint32_t(now - fourUp) > 350) fourArmed = false;
+            chordDevice = device;
+            firstDown = now;
+            chordPossible = true;
             mode = One;
             cursor = last = p;
             started = now;
         }
+        else if (mode == Four || count == 4) {
+            release(sink);
+            if (mode == Three && threeTap && chordPossible && device == chordDevice &&
+                    uint32_t(now - firstDown) <= 150) {
+                chordCenter = center();
+                for (auto& finger : fingers) finger.rebase();
+                control = Undecided;
+                lastAngle = rotation = applied = 0;
+                mode = Four;
+            }
+            else mode = Suppressed;
+        }
         else if (count == 3) {
+            if (mode != Pair || device != chordDevice) chordPossible = false;
             release(sink);
             mode = Three;
             started = now;
             threeTap = true;
-            for (auto& f : fingers) f.rebase();
+            for (unsigned i = 0; i < count; ++i) fingers[i].rebase();
             last = center();
         }
         else if (mode == Held) {
@@ -59,6 +78,7 @@ public:
             last = p;
         }
         else {
+            if (mode != One || device != chordDevice) chordPossible = false;
             candidate = mode == One && uint32_t(now - started) <= 150;
             pending = false;
             fingers[0].rebase();
@@ -72,6 +92,7 @@ public:
         auto f = find(id);
         if (!f) return;
         f->update(p);
+        if (f->peak > slop) chordPossible = false;
         switch (mode) {
         case One: case Pointing:
             if (f->peak > slop && distance(last, p) > 0) {
@@ -101,6 +122,9 @@ public:
             }
             break;
         case Middle: move(center(), sink); break;
+        case Four:
+            if (count == 4) adjust(sink);
+            break;
         case ThreeEnd: if (f->peak > slop) threeTap = false; break;
         default: break;
         }
@@ -121,6 +145,22 @@ public:
             mode = Suppressed;
         }
         f->update(p);
+        if (mode == Four) {
+            // Keep the whole chord local until all four have lifted.
+            haveTap = false;
+            if (f->peak > slop || uint32_t(now - firstDown) > 300) chordPossible = false;
+            *f = fingers[--count];
+            if (!count) {
+                mode = Idle;
+                bool confirm = chordPossible && fourArmed && distance(chordCenter, priorCenter) <= 72;
+                fourArmed = chordPossible && !confirm;
+                priorCenter = chordCenter;
+                fourUp = now;
+                if (confirm) sink(Output{ConfirmDisconnect, chordCenter.x, chordCenter.y});
+            }
+            return;
+        }
+        fourArmed = chordPossible = false;
         const bool tap = mode == One && f->peak <= slop && uint32_t(now - started) <= 250;
         if (!tap || !direct) forgetTap();
         if (tap) {
@@ -193,7 +233,7 @@ public:
 
 private:
     enum Mode { Idle, One, Pointing, Pair, Scroll, Drag, Held, Resume,
-                Three, Middle, Editing, ThreeEnd, Suppressed } mode = Idle;
+                Three, Middle, Editing, ThreeEnd, Four, Suppressed } mode = Idle;
     static constexpr double slop = 8, threshold = 12;
     static double distance(Point a, Point b) { return std::hypot(a.x - b.x, a.y - b.y); }
     struct Contact {
@@ -206,7 +246,13 @@ private:
         double dy() const { return point.y - start.y; }
         bool vertical() const { return std::abs(dy()) > slop && std::abs(dx()) <= std::abs(dy()) * 1.25; }
     };
-    std::array<Contact, 3> fingers{};
+    std::array<Contact, 4> fingers{};
+    Point chordCenter{}, priorCenter{};
+    int64_t chordDevice = 0;
+    uint32_t firstDown = 0, fourUp = 0;
+    bool chordPossible = false, fourArmed = false;
+    enum Control { Undecided, Turn, Vertical, Horizontal } control = Undecided;
+    double lastAngle = 0, rotation = 0, applied = 0;
     unsigned count = 0;
     uint32_t started = 0, motionStarted = 0;
     bool candidate = false, pending = false, waiting = false, threeTap = false;
@@ -226,6 +272,61 @@ private:
             sum.y += fingers[i].point.y;
         }
         return {sum.x / count, sum.y / count};
+    }
+    // Estimate rotation around the moving centroid. SDL delivers four separate
+    // updates, so reject partial translations and non-rigid shapes before locking.
+    template<class Sink> void adjust(Sink sink) {
+        const Point c = center();
+        const double dx = c.x - chordCenter.x, dy = c.y - chordCenter.y;
+        double dot = 0, cross = 0, radius2 = 0, current2 = 0;
+        int moving = 0;
+        for (const auto& f : fingers) {
+            double x = f.start.x - chordCenter.x, y = f.start.y - chordCenter.y;
+            double u = f.point.x - c.x, v = f.point.y - c.y;
+            dot += x * u + y * v;
+            cross += x * v - y * u;
+            radius2 += x * x + y * y;
+            current2 += u * u + v * v;
+            if (std::hypot(f.dx(), f.dy()) > slop) ++moving;
+        }
+        if (radius2 < 4 * 18 * 18 || !std::isfinite(current2)) return;
+        const double fit = std::hypot(dot, cross);
+        const double angle = std::atan2(cross, dot);
+        const double degrees = 180.0 / 3.141592653589793;
+        if (control == Undecided) {
+            if (moving < 3 || fit < 0.7 * radius2 || fit > 1.3 * radius2) return;
+            const double error = std::sqrt((std::max)(0.0, (radius2 + current2 - 2 * fit) / 4));
+            const double arc = std::abs(angle) * std::sqrt(radius2 / 4);
+            if (std::abs(angle) * degrees >= 10 && arc >= 1.15 * std::hypot(dx, dy) &&
+                    error < 0.7 * arc) {
+                control = Turn;
+            }
+            else {
+                bool vertical = std::abs(dy) > std::abs(dx);
+                double major = vertical ? dy : dx;
+                if (std::abs(major) < 22 || std::abs(major) < 1.5 * std::abs(vertical ? dx : dy) ||
+                    arc > std::abs(major) * 0.6 || error > std::abs(major) * 0.55) return;
+                for (const auto& f : fingers)
+                    if ((vertical ? f.dy() : f.dx()) * (major < 0 ? -1 : 1) < 9) return;
+                control = vertical ? Vertical : Horizontal;
+            }
+            fourArmed = chordPossible = false;
+        }
+        // A gesture keeps its axis until the first lift. Preserve sub-step
+        // motion and let the user reverse direction without lifting.
+        double value = (control == Vertical ? -dy : dx) / 22;
+        if (control == Turn) {
+            if (fit < 0.5 * radius2) return;
+            rotation += std::remainder((angle - lastAngle) * degrees, 360.0);
+            lastAngle = angle;
+            value = rotation / 6;
+        }
+        if (!std::isfinite(value)) return;
+        const double steps = std::trunc(value - applied);
+        if (!steps) return;
+        applied += steps;
+        sink(Output{control == Turn ? Volume : (control == Vertical ? Brightness : VideoGamma),
+                    c.x, c.y, std::clamp(steps, -20.0, 20.0)});
     }
     bool holding() const { return mode == Drag || mode == Held || mode == Resume; }
     template<class Sink> void release(Sink sink) {
@@ -281,7 +382,8 @@ private:
         bool horizontal = std::abs(x) > std::abs(y);
         double major = horizontal ? x : y;
         if (std::abs(major) < 48 || std::abs(major) < 1.5 * std::abs(horizontal ? y : x)) return;
-        for (const auto& f : fingers) {
+        for (unsigned i = 0; i < count; ++i) {
+            const auto& f = fingers[i];
             if ((horizontal ? f.dx() : f.dy()) * (major < 0 ? -1 : 1) < 24) return;
         }
         sink(Output{horizontal ? (x < 0 ? Copy : Paste) : (y < 0 ? SelectAll : Undo)});

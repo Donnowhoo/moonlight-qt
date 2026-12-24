@@ -25,6 +25,95 @@ struct Trace {
     void triple() { pair(); down(3, 200, 0, 20); }
 };
 
+int fourTests()
+{
+    int tests = 0;
+    const G::Point start[] = {{150,100},{100,150},{50,100},{100,50}};
+    auto press = [&](Trace& a, uint32_t t, double shift = 0, uint32_t span = 75, int device = 0) {
+        for (int i = 0; i < 4; ++i)
+            a.g.down(i, {start[i].x + shift, start[i].y}, t + span * i / 3, a.sink(), device);
+    };
+    auto lift = [&](Trace& a, uint32_t t, double shift = 0) {
+        for (int i : {3, 1, 0, 2}) a.up(i, start[i].x + shift + 4, start[i].y - 3, t++);
+    };
+    {
+        Trace a;
+        press(a, UINT32_MAX - 160, 0, 150); lift(a, UINT32_MAX - 5); a.expect({});
+        press(a, 34, 12); a.move(3, 113, 48, 130);
+        a.up(0, 162, 100, 148); a.up(3, 112, 50, 158); a.up(1, 112, 150, 159); a.expect({});
+        a.up(2, 62, 100, 175); a.expect({G::ConfirmDisconnect});
+        press(a, 225); lift(a, 410); a.expect({G::ConfirmDisconnect}); ++tests;
+    }
+    for (int n = 0; n < 10; ++n) {
+        Trace a;
+        press(a, 0); lift(a, 100);
+        if (n == 0) a.g.cancel(a.sink());
+        if (n == 1) a.g.forgetTap();
+        const uint32_t t = n == 2 ? 454 : 180;
+        press(a, t, n == 3 ? 73 : 0, n == 4 ? 151 : 72, n == 5 ? 1 : 0);
+        if (n == 6) a.move(2, 50, 109, t + 90);
+        if (n == 7) { a.down(4, 5, 5, t + 88); a.up(4, 5, 5, t + 99); }
+        if (n == 8) { a.up(0, 150, 100, t + 88); a.down(0, 150, 100, t + 99); }
+        lift(a, t + (n == 9 ? 298 : 180), n == 3 ? 73 : 0);
+        a.expect({}); ++tests;
+    }
+    for (int sign : {-1, 1}) {
+        for (G::Kind kind : {G::Volume, G::Brightness, G::VideoGamma}) {
+            Trace a;
+            press(a, 0);
+            for (int j = 1; j <= 12; ++j) {
+                for (int i : {1, 3, 2, 0}) {
+                    double theta = kind == G::Volume ? sign * j * 0.06 : 0;
+                    double x = start[i].x - 100, y = start[i].y - 100;
+                    a.move(i, 100 + x * std::cos(theta) - y * std::sin(theta) + (kind == G::VideoGamma ? sign*j*8 : 0),
+                           100 + y * std::cos(theta) + x * std::sin(theta) - (kind == G::Brightness ? sign*j*8 : 0),
+                           80 + j * 20);
+                }
+            }
+            double sum = 0;
+            for (auto o : a.out) {
+                assert(o.kind == kind && o.dx * sign > 0);
+                sum += o.dx;
+            }
+            assert(sum * sign == (kind == G::Volume ? 6 : 4));
+            a.out.clear();
+            a.up(0, 100, 100, 341);
+            for (int i : {1, 2, 3}) a.move(i, 500, 600, 343);
+            lift(a, 350);
+            press(a, 450); lift(a, 560); a.expect({}); ++tests;
+        }
+    }
+    for (int n = 0; n < 3; ++n) {
+        Trace a; press(a, 0);
+        for (int i = 0; i < 4; ++i) {
+            if (n == 0) a.move(i, start[i].x + 60, start[i].y + 60, 110);
+            if (n == 1) a.move(i, 100 + (start[i].x - 100) * 1.6, 100 + (start[i].y - 100) * 1.6, 110);
+            if (n == 2 && !i) a.move(i, 200, 150, 120);
+        }
+        lift(a, 145); a.expect({}); ++tests;
+    }
+    {
+        Trace a; press(a, 0);
+        for (int i = 0; i < 4; ++i) a.move(i, start[i].x, start[i].y - 47, 120);
+        for (int i = 0; i < 4; ++i) a.move(i, start[i].x + 90, start[i].y + 50, 250);
+        assert(a.out.front().dx > 0 && a.out.back().dx < 0);
+        for (auto o : a.out) assert(o.kind == G::Brightness);
+        a.g.cancel(a.sink()); ++tests;
+    }
+    using namespace DesktopTouch;
+    assert(promptButton(60, 80, 336, 112, 7) == 0);
+    assert(promptButton(222, 80, 336, 112, 7) == 1);
+    for (int x : {0, 166, 168, 171, 330}) assert(promptButton(x, 81, 336, 112, 7) == -1);
+    for (int y : {0, 31, 55, 105, 110}) assert(promptButton(244, y, 336, 112, 7) == -1);
+    ++tests;
+    assert(internalPanel(0x80000000u) && internalPanel(11));
+    for (unsigned tech : {0u, 5u, 10u, 12u, 15u, 0xffffffffu}) assert(!internalPanel(tech));
+    ++tests;
+    assert(adjustPercent(97, 8) == 100 && adjustPercent(3, -5) == 0);
+    assert(adjustPercent(175, 10, 60, 180) == 180 && adjustPercent(62, -5, 60, 180) == 60);
+    return tests + 1;
+}
+
 int gestureTests()
 {
     int tests = 0;
@@ -377,6 +466,7 @@ int main()
         }
     }
     tests += gestureTests();
+    tests += fourTests();
     tests += doubleTapTests();
     tests += scrollTests();
     std::cout << tests << " desktop touch policy scenarios passed\n";

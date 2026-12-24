@@ -156,7 +156,12 @@ public:
 
     void updatePointerRegionLock();
 
-    void pollDesktopTouch();
+    bool pollDesktopTouch();
+#ifdef Q_OS_WIN32
+    bool consumePromptInput(const SDL_Event& event) {
+        return m_DesktopTouch && m_DesktopTouch->consumePromptInput(event);
+    }
+#endif
     bool desktopAbsoluteMouseMode() const { return m_AbsoluteMouseMode; }
     bool desktopReverseScroll() const { return m_ReverseScrollDirection; }
     int desktopTouchWaitMillis() const;

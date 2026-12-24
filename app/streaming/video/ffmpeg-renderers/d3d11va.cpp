@@ -37,8 +37,8 @@ typedef struct _CSC_CONST_BUF
     // YUV offset values
     float offsets[OFFSETS_ELEMENT_COUNT];
 
-    // Padding float to end 16-byte boundary
-    float padding;
+    // In the former padding slot, shared by all three video shaders.
+    float inverseGamma;
 
     // Chroma offset values
     float chromaOffset[2];
@@ -965,8 +965,13 @@ void D3D11VARenderer::bindColorConversion(bool frameChanged, AVFrame* frame)
         m_RenderDeviceContext->PSSetShader(m_VideoPixelShaders[PixelShaders::GENERIC_YUV_420].Get(), nullptr, 0);
     }
 
-    // If nothing has changed since last frame, we're done
-    if (!frameChanged) {
+    // Leave HDR transfer functions and the separate UI overlay untouched.
+    auto* session = Session::get();
+    const bool sdr = frame->color_trc != AVCOL_TRC_SMPTE2084 && frame->color_trc != AVCOL_TRC_ARIB_STD_B67;
+    if (session && session->videoGammaAvailable.load(std::memory_order_relaxed) != sdr)
+        session->videoGammaAvailable.store(sdr, std::memory_order_relaxed);
+    const int gamma = session && sdr ? session->videoGammaPercent.load(std::memory_order_relaxed) : 100;
+    if (!frameChanged && m_BoundGammaPercent == gamma) {
         return;
     }
 
@@ -978,6 +983,7 @@ void D3D11VARenderer::bindColorConversion(bool frameChanged, AVFrame* frame)
     constDesc.MiscFlags = 0;
 
     CSC_CONST_BUF constBuf = {};
+    constBuf.inverseGamma = 100.0f / gamma;
     std::array<float, 9> cscMatrix;
     std::array<float, 3> yuvOffsets;
     getFramePremultipliedCscConstants(frame, cscMatrix, yuvOffsets);
@@ -1010,6 +1016,7 @@ void D3D11VARenderer::bindColorConversion(bool frameChanged, AVFrame* frame)
     HRESULT hr = m_RenderDevice->CreateBuffer(&constDesc, &constData, &constantBuffer);
     if (SUCCEEDED(hr)) {
         m_RenderDeviceContext->PSSetConstantBuffers(0, 1, constantBuffer.GetAddressOf());
+        m_BoundGammaPercent = gamma;
     }
     else {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,

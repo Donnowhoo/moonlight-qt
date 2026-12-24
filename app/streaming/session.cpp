@@ -1323,6 +1323,7 @@ private:
         // Only quit the running app if our session terminated gracefully
         bool shouldQuit =
                 !m_Session->m_UnexpectedTermination &&
+                !m_Session->m_DisconnectOnly &&
                 m_Session->m_Preferences->quitAppAfter;
 
         // Notify the UI
@@ -2156,7 +2157,12 @@ void Session::exec()
     // because we want to suspend all Qt processing until the stream is over.
     SDL_Event event;
     for (;;) {
-        m_InputHandler->pollDesktopTouch();
+        if (m_InputHandler->pollDesktopTouch()) {
+            // Explicitly disconnect this client. Never send an app quit
+            // request to the host or modify the user's normal quit preference.
+            m_DisconnectOnly = true;
+            goto DispatchDeferredCleanup;
+        }
 #if SDL_VERSION_ATLEAST(2, 0, 18) && !defined(STEAM_LINK)
         // SDL 2.0.18 has a proper wait event implementation that uses platform
         // support to block on events rather than polling on Windows, macOS, X11,
@@ -2187,6 +2193,9 @@ void Session::exec()
             presence.runCallbacks();
             continue;
         }
+#endif
+#ifdef Q_OS_WIN32
+        if (m_InputHandler->consumePromptInput(event)) continue;
 #endif
         switch (event.type) {
         case SDL_QUIT:
@@ -2367,6 +2376,9 @@ void Session::exec()
 
             // Destroy the old decoder
             delete m_VideoDecoder;
+#ifdef Q_OS_WIN32
+            videoGammaAvailable = false;
+#endif
 
             // Insert a barrier to discard any additional window events
             // that could cause the renderer to be and recreated again.
