@@ -1,6 +1,7 @@
 #include "desktoptouch.h"
 
 #ifdef Q_OS_WIN32
+#include "leveloverlay.h"
 #include "input.h"
 #include "streaming/session.h"
 #include "streaming/streamutils.h"
@@ -330,22 +331,29 @@ void DesktopTouchController::multiAction(DesktopTouch::TouchGestures::Output out
     // may reset the controller, which must never occur inside the recognizer.
     if ((output.kind == G::Copy || output.kind == G::Paste || output.kind == G::Undo ||
          output.kind == G::SelectAll) && modifiers()) return;
+    if (output.kind == G::Volume || output.kind == G::Brightness || output.kind == G::VideoGamma) {
+        m_LevelAnchor = {LONG(output.x * m_Cell / 56.0), LONG(output.y * m_Cell / 56.0)};
+    }
     switch (output.kind) {
     case G::Volume:
+        m_LastLevel = DesktopTouch::LevelKind::Volume;
         m_VolumeDelta = std::clamp(m_VolumeDelta + int(output.dx) * 2, -100, 100);
         return;
     case G::Brightness:
+        m_LastLevel = DesktopTouch::LevelKind::Brightness;
         m_BrightnessDelta = std::clamp(m_BrightnessDelta + int(output.dx) * 5, -100, 100);
         return;
     case G::VideoGamma: {
+        m_LastLevel = DesktopTouch::LevelKind::Gamma;
         auto* session = Session::get();
         if (!session || !session->videoGammaAvailable) {
-            showLevel(L"\uc601\uc0c1 \uac10\ub9c8", -1);
+            showLevel(m_LastLevel, -1);
             return;
         }
-        int gamma = DesktopTouch::adjustPercent(session->videoGammaPercent, int(output.dx) * 5, 60, 180);
+        const auto range = DesktopTouch::levelScale(m_LastLevel);
+        int gamma = DesktopTouch::adjustPercent(session->videoGammaPercent, int(output.dx) * 5, range.low, range.high);
         session->videoGammaPercent = gamma;
-        showLevel(L"\uc601\uc0c1 \uac10\ub9c8", gamma);
+        showLevel(m_LastLevel, gamma);
         return;
     }
     case G::ConfirmDisconnect:
@@ -481,39 +489,60 @@ void DesktopTouchController::clearLevels()
     m_Change.reset();
     m_VolumeDelta = m_BrightnessDelta = 0;
     if (m_LevelPopup) DestroyWindow(m_LevelPopup);
-    if (m_LevelFont) DeleteObject(m_LevelFont);
     m_LevelPopup = nullptr;
-    m_LevelFont = nullptr;
 }
 
-void DesktopTouchController::showLevel(const wchar_t* label, int value)
+void DesktopTouchController::showLevel(DesktopTouch::LevelKind kind, int value, DesktopTouch::BrightnessState state)
 {
+    // A delayed panel response must not cover a newer volume or gamma gesture.
+    if (kind != m_LastLevel) return;
+    m_LevelShown = SDL_GetTicks();
     if (!m_LevelPopup) {
-        // A click-through, non-activating readout. Never intercept the next tap.
         m_LevelPopup = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
-            L"STATIC", L"", WS_POPUP | SS_CENTER | SS_CENTERIMAGE, 0, 0, 1, 1,
+            L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
             m_Owner, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!m_LevelPopup) return;
-        SetLayeredWindowAttributes(m_LevelPopup, 0, 225, LWA_ALPHA);
-        m_LevelFont = CreateFontW(-m_Cell / 3, 0, 0, 0, FW_MEDIUM, FALSE, FALSE, FALSE,
-            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-            DEFAULT_PITCH, L"Malgun Gothic");
-        SendMessageW(m_LevelPopup, WM_SETFONT, reinterpret_cast<WPARAM>(m_LevelFont), FALSE);
-        MONITORINFO monitor{};
-        monitor.cbSize = sizeof(monitor);
-        GetMonitorInfoW(MonitorFromWindow(m_Owner, MONITOR_DEFAULTTONEAREST), &monitor);
-        RECT owner{}, region{};
-        GetWindowRect(m_Owner, &owner);
-        if (!IntersectRect(&region, &owner, &monitor.rcWork)) region = owner;
-        SetWindowPos(m_LevelPopup, HWND_TOP, (region.left + region.right) / 2 - 2 * m_Cell,
-                     region.top + m_Cell / 2, 4 * m_Cell, m_Cell, SWP_NOACTIVATE);
     }
-    wchar_t text[64];
-    if (value < 0) swprintf_s(text, L"%s \uc0ac\uc6a9 \ubd88\uac00", label);
-    else swprintf_s(text, L"%s  %d%%", label, value);
-    SetWindowTextW(m_LevelPopup, text);
-    ShowWindow(m_LevelPopup, SW_SHOWNOACTIVATE);
-    m_LevelShown = SDL_GetTicks();
+    POINT anchor = m_LevelAnchor;
+    ClientToScreen(m_Owner, &anchor);
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    RECT owner{}, region{};
+    if (!GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &monitor) ||
+        !GetWindowRect(m_Owner, &owner) || !IntersectRect(&region, &owner, &monitor.rcWork)) return;
+    const double scale = std::min({m_Cell / 56.0, double(region.right - region.left) / DesktopTouch::levelWidth,
+                                  double(region.bottom - region.top) / DesktopTouch::levelHeight});
+    SIZE size{LONG(DesktopTouch::levelWidth * scale), LONG(DesktopTouch::levelHeight * scale)};
+    if (size.cx < 1 || size.cy < 1) return;
+    POINT dst{region.left + (region.right - region.left - size.cx) / 2,
+              std::min(region.top + m_Cell / 2, region.bottom - size.cy)};
+    // Paint only on a new result. Use a top-down alpha bitmap without making
+    // the overlay a touch target or running an animation timer.
+    BITMAPINFO info{};
+    auto& h = info.bmiHeader;
+    h.biSize = sizeof(h);
+    h.biWidth = size.cx;
+    h.biHeight = -size.cy;
+    h.biPlanes = 1;
+    h.biBitCount = 32;
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc) return;
+    void* pixels = nullptr;
+    HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+    if (bitmap) {
+        HGDIOBJ old = SelectObject(dc, bitmap);
+        {
+            QImage image(static_cast<uchar*>(pixels), size.cx, size.cy, QImage::Format_ARGB32_Premultiplied);
+            DesktopTouch::paintLevel(image, kind, value, state);
+        }
+        POINT src{};
+        BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+        if (UpdateLayeredWindow(m_LevelPopup, nullptr, &dst, &size, dc, &src, 0, &blend, ULW_ALPHA))
+            ShowWindow(m_LevelPopup, SW_SHOWNOACTIVATE);
+        SelectObject(dc, old);
+        DeleteObject(bitmap);
+    }
+    DeleteDC(dc);
 }
 
 void DesktopTouchController::updateLevels(uint32_t now)
@@ -522,7 +551,16 @@ void DesktopTouchController::updateLevels(uint32_t now)
     if (m_Change) {
         int result = m_Change->result;
         if (result == LocalLevelChange::Pending) return;
-        showLevel(m_Change->volume ? L"\uae30\uae30 \uc74c\ub7c9" : L"\ud654\uba74 \ubc1d\uae30", result);
+        const auto kind = m_Change->volume ? DesktopTouch::LevelKind::Volume : DesktopTouch::LevelKind::Brightness;
+        if (!m_Change->volume && m_LevelLogs < 16 &&
+            (!m_LastLevelStage || std::strcmp(m_LastLevelStage, m_Change->stage) != 0)) {
+            m_Input.writeDesktopTouchDiagnostic(QString("Local brightness stage=%1 code=0x%2 observed=%3")
+                .arg(QString::fromLatin1(m_Change->stage)).arg(quint32(m_Change->status), 8, 16, QLatin1Char('0'))
+                .arg(result));
+            m_LastLevelStage = m_Change->stage;
+            ++m_LevelLogs;
+        }
+        showLevel(kind, result, m_Change->state);
         m_Change.reset();
     }
     if (m_VolumeDelta || m_BrightnessDelta) {
@@ -533,7 +571,7 @@ void DesktopTouchController::updateLevels(uint32_t now)
         delta = 0;
         m_LastChange = now;
     }
-    else if (m_LevelPopup && uint32_t(SDL_GetTicks() - m_LevelShown) >= 900) clearLevels();
+    else if (m_LevelPopup && uint32_t(SDL_GetTicks() - m_LevelShown) >= 1250) clearLevels();
 }
 
 void DesktopTouchController::tick()

@@ -397,7 +397,7 @@ config_SL {
 win32 {
     HEADERS += streaming/video/ffmpeg-renderers/dxutil.h
     SOURCES += streaming/input/desktoptouch.cpp streaming/input/locallevels.cpp
-    HEADERS += streaming/input/locallevels.h
+    HEADERS += streaming/input/locallevels.h streaming/input/leveloverlay.h
     LIBS += oleaut32.lib wbemuuid.lib
     HEADERS += streaming/input/desktoptouch.h streaming/input/touchpolicy.h streaming/input/touchgestures.h streaming/input/kineticscroll.h streaming/input/touchdiagnostics.h
     LIBS += shell32.lib

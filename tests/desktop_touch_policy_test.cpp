@@ -25,6 +25,59 @@ struct Trace {
     void triple() { pair(); down(3, 200, 0, 20); }
 };
 
+int levelTests()
+{
+    using namespace DesktopTouch;
+    int tests = 0;
+    for (auto kind : {LevelKind::Volume, LevelKind::Brightness, LevelKind::Gamma}) {
+        auto scale = levelScale(kind);
+        assert(scale.fraction(scale.low - 10) == 0 && scale.fraction(scale.low) == 0);
+        assert(scale.fraction(scale.high) == 1 && scale.fraction(scale.high + 10) == 1);
+        assert(scale.fraction((scale.low + scale.high) / 2) == 0.5);
+        ++tests;
+    }
+    assert(levelScale(LevelKind::Gamma).fraction(100) == 1.0 / 3);
+    ++tests;
+    for (auto method : {BrightnessCall::NoOutput, BrightnessCall::Success}) {
+        for (int lag : {0, 1, 2}) {
+            int writes = 0, reads = 0;
+            auto result = setAndVerifyBrightness(20, 5,
+                [&](int target) { assert(target == 25); ++writes; return method; },
+                [&](int attempt) { assert(reads++ == attempt); return attempt < lag ? 20 : 25; });
+            assert(result.state == BrightnessState::Verified && result.value == 25);
+            assert(writes == 1 && reads == lag + 1);
+            ++tests;
+        }
+    }
+    for (int atLimit : {0, 100}) {
+        auto result = setAndVerifyBrightness(atLimit, atLimit == 0 ? -5 : 5,
+            [](int) { assert(false); return BrightnessCall::Failed; },
+            [](int) { assert(false); return -1; });
+        assert(result.state == BrightnessState::Verified && result.value == atLimit);
+        ++tests;
+    }
+    for (int observed : {-1, 105, 70, 62}) {
+        int writes = 0, reads = 0;
+        auto result = setAndVerifyBrightness(70, -10,
+            [&](int target) { assert(target == 60); ++writes; return BrightnessCall::NoOutput; },
+            [&](int) { ++reads; return observed; });
+        if (observed < 0 || observed > 100) {
+            assert(result.state == BrightnessState::Unconfirmed && result.value == -1 && reads == 1);
+        }
+        else {
+            assert(result.state == (observed == 70 ? BrightnessState::Unchanged : BrightnessState::Adjusted));
+            assert(result.value == observed && reads == 3);
+        }
+        assert(writes == 1);
+        ++tests;
+    }
+    auto failed = setAndVerifyBrightness(95, 10,
+        [](int target) { assert(target == 100); return BrightnessCall::Failed; },
+        [](int) { assert(false); return -1; });
+    assert(failed.value == -1 && failed.state == BrightnessState::Failed);
+    return tests + 1;
+}
+
 int fourTests()
 {
     int tests = 0;
@@ -467,6 +520,7 @@ int main()
     }
     tests += gestureTests();
     tests += fourTests();
+    tests += levelTests();
     tests += doubleTapTests();
     tests += scrollTests();
     std::cout << tests << " desktop touch policy scenarios passed\n";

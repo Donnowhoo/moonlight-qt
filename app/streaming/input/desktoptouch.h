@@ -47,7 +47,8 @@ private:
     static LRESULT CALLBACK windowProc(HWND, UINT, WPARAM, LPARAM);
     void pointer(int phase, int x, int y);
     void paint();
-    void showLevel(const wchar_t* label, int value);
+    void showLevel(DesktopTouch::LevelKind kind, int value,
+                   DesktopTouch::BrightnessState state = DesktopTouch::BrightnessState::Verified);
     void updateLevels(uint32_t now);
     void clearLevels();
     void layout();
@@ -68,7 +69,10 @@ private:
     HWND m_Owner = nullptr;
     HWND m_Bar = nullptr;
     HWND m_LevelPopup = nullptr;
-    HFONT m_LevelFont = nullptr;
+    POINT m_LevelAnchor{};
+    DesktopTouch::LevelKind m_LastLevel = DesktopTouch::LevelKind::Volume;
+    unsigned m_LevelLogs = 0;
+    const char* m_LastLevelStage = nullptr;
     std::shared_ptr<LocalLevelChange> m_Change;
     int m_BrightnessDelta = 0, m_VolumeDelta = 0;
     uint32_t m_LevelShown = 0, m_LastChange = 0;

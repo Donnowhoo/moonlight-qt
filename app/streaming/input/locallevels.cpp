@@ -29,7 +29,7 @@ struct StringArg {
 
 struct Request {
     HWND owner;
-    const LocalLevelChange& job;
+    LocalLevelChange& job;
     int delta;
     bool active() const { return !job.cancelled && GetForegroundWindow() == owner && !IsIconic(owner); }
 
@@ -80,35 +80,75 @@ struct Request {
     }
 
     int brightness() const {
+        using DesktopTouch::BrightnessCall;
         ComPtr<IWbemLocator> locator;
         ComPtr<IWbemServices> wmi;
-        if (FAILED(CoCreateInstance(CLSID_WbemLocator, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&locator))) ||
-            FAILED(locator->ConnectServer(StringArg(L"ROOT\\WMI"), nullptr, nullptr, nullptr,
-                                          WBEM_FLAG_CONNECT_USE_MAX_WAIT, nullptr, nullptr, &wmi)) ||
-            FAILED(CoSetProxyBlanket(wmi.Get(), RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
-                                     RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE))) return -1;
+        job.stage = "connect";
+        if (FAILED(job.status = CoCreateInstance(CLSID_WbemLocator, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&locator))) ||
+            FAILED(job.status = locator->ConnectServer(StringArg(L"ROOT\\WMI"), nullptr, nullptr, nullptr,
+                                                       WBEM_FLAG_CONNECT_USE_MAX_WAIT, nullptr, nullptr, &wmi)) ||
+            FAILED(job.status = CoSetProxyBlanket(wmi.Get(), RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
+                                                  RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE))) return -1;
+        job.stage = "internal-panel";
         std::wstring target;
         if (!find(wmi.Get(), L"WmiMonitorConnectionParams", target)) return -1;
+        job.stage = "read";
         auto panel = find(wmi.Get(), L"WmiMonitorBrightness", target);
-        auto methods = find(wmi.Get(), L"WmiMonitorBrightnessMethods", target);
-        Property current, path;
-        if (!panel || !methods || !current.read(panel.Get(), L"CurrentBrightness", VT_UI1) ||
-            !path.read(methods.Get(), L"__RELPATH", VT_BSTR) || !path.bstrVal) return -1;
+        Property current;
+        if (!panel || !current.read(panel.Get(), L"CurrentBrightness", VT_UI1) || current.bVal > 100) return -1;
 
-        ComPtr<IWbemClassObject> cls, parameters, input, output;
-        StringArg method(L"WmiSetBrightness");
-        if (FAILED(wmi->GetObject(StringArg(L"WmiMonitorBrightnessMethods"), 0, nullptr, &cls, nullptr)) ||
-            FAILED(cls->GetMethod(method, 0, &parameters, nullptr)) ||
-            FAILED(parameters->SpawnInstance(0, &input))) return -1;
-        Property delay, level, result;
-        delay.vt = VT_I4;
-        delay.lVal = 0;
-        level.vt = VT_UI1;
-        level.bVal = BYTE(DesktopTouch::adjustPercent(current.bVal, delta));
-        if (FAILED(input->Put(L"Timeout", 0, &delay, 0)) || FAILED(input->Put(L"Brightness", 0, &level, 0)) ||
-            !active() || FAILED(wmi->ExecMethod(path.bstrVal, method, 0, nullptr, input.Get(), &output, nullptr)) ||
-            !output || !result.read(output.Get(), L"ReturnValue", VT_I4) || result.lVal != 0) return -1;
-        return level.bVal;
+        auto write = [&](int requested) {
+            job.stage = "method";
+            auto methods = find(wmi.Get(), L"WmiMonitorBrightnessMethods", target);
+            Property path;
+            if (!methods || !path.read(methods.Get(), L"__RELPATH", VT_BSTR) || !path.bstrVal)
+                return BrightnessCall::Failed;
+            ComPtr<IWbemClassObject> cls, parameters, signature, input, output;
+            StringArg method(L"WmiSetBrightness");
+            if (FAILED(job.status = wmi->GetObject(StringArg(L"WmiMonitorBrightnessMethods"), 0, nullptr, &cls, nullptr)) ||
+                FAILED(job.status = cls->GetMethod(method, 0, &parameters, &signature)) || !parameters ||
+                FAILED(job.status = parameters->SpawnInstance(0, &input))) return BrightnessCall::Failed;
+            Property delay, level, result;
+            delay.vt = VT_I4;
+            delay.lVal = 0;
+            level.vt = VT_UI1;
+            level.bVal = BYTE(requested);
+            job.stage = "parameters";
+            if (FAILED(job.status = input->Put(L"Timeout", 0, &delay, 0)) ||
+                FAILED(job.status = input->Put(L"Brightness", 0, &level, 0)) || !active()) return BrightnessCall::Failed;
+            job.stage = "write";
+            // The laptop exposes a void method. Passing an output pointer is
+            // unnecessary there. Never repeat a write just to obtain a result.
+            if (FAILED(job.status = wmi->ExecMethod(path.bstrVal, method, 0, nullptr, input.Get(),
+                                                    signature ? output.GetAddressOf() : nullptr, nullptr)))
+                return BrightnessCall::Failed;
+            if (!signature) return BrightnessCall::NoOutput;
+            job.stage = "return";
+            if (!output) return BrightnessCall::NoOutput;
+            job.status = output->Get(L"ReturnValue", 0, &result, nullptr, nullptr);
+            if (job.status == HRESULT(WBEM_E_NOT_FOUND)) return BrightnessCall::NoOutput;
+            if (FAILED(job.status) || (result.vt != VT_I4 && result.vt != VT_UI4)) return BrightnessCall::Failed;
+            job.status = result.vt == VT_I4 ? result.lVal : long(result.ulVal);
+            return job.status == 0 ? BrightnessCall::Success : BrightnessCall::Failed;
+        };
+        auto read = [&](int attempt) -> int {
+            job.stage = "readback";
+            if (!active()) return -1;
+            if (attempt) Sleep(50 * attempt); // Worker only, for delayed panel updates.
+            if (!active()) return -1;
+            auto updated = find(wmi.Get(), L"WmiMonitorBrightness", target);
+            Property value;
+            return updated && value.read(updated.Get(), L"CurrentBrightness", VT_UI1) ? value.bVal : -1;
+        };
+        auto verified = DesktopTouch::setAndVerifyBrightness(current.bVal, delta, write, read);
+        job.state = verified.state;
+        switch (verified.state) {
+        case DesktopTouch::BrightnessState::Verified: job.stage = "verified"; break;
+        case DesktopTouch::BrightnessState::Unchanged: job.stage = "unchanged"; break;
+        case DesktopTouch::BrightnessState::Adjusted: job.stage = "adjusted"; break;
+        default: break;
+        }
+        return verified.value;
     }
 };
 }
@@ -120,7 +160,8 @@ std::shared_ptr<LocalLevelChange> LocalLevelChange::start(void* owner, bool volu
     QThreadPool::globalInstance()->start([change, owner, delta]() {
         int value = -1;
         Request request{static_cast<HWND>(owner), *change, delta};
-        if (request.active() && SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
+        if (request.active() && SUCCEEDED(change->status = CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
+            if (change->volume) change->stage = "volume";
             value = change->volume ? request.audio() : request.brightness();
             CoUninitialize();
         }

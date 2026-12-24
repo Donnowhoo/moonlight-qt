@@ -12,6 +12,31 @@ def source(name):
 
 
 class DesktopTouchGuards(unittest.TestCase):
+    def test_brightness_void_method_and_readback(self):
+        native = source("app/streaming/input/locallevels.cpp")
+        self.assertEqual(native.count("->ExecMethod("), 1)
+        self.assertIn("&parameters, &signature", native)
+        self.assertIn("signature ? output.GetAddressOf() : nullptr", native)
+        self.assertIn("if (!signature) return BrightnessCall::NoOutput", native)
+        self.assertIn("job.status == 0 ? BrightnessCall::Success : BrightnessCall::Failed", native)
+        readback = native.split('job.stage = "readback";', 1)[1]
+        self.assertIn('find(wmi.Get(), L"WmiMonitorBrightness", target)', readback)
+        self.assertIn('L"CurrentBrightness"', readback)
+        self.assertNotIn("->ExecMethod(", readback)
+
+    def test_level_overlay_is_local_and_bounded(self):
+        code = source("app/streaming/input/desktoptouch.cpp")
+        popup = code.split("void DesktopTouchController::showLevel", 1)[1].split(
+            "void DesktopTouchController::tick", 1)[0]
+        for guard in ("WS_EX_NOACTIVATE", "WS_EX_TRANSPARENT", "SW_SHOWNOACTIVATE",
+                      "DeleteObject(bitmap)", "DeleteDC(dc)", "m_LevelLogs < 16", "kind != m_LastLevel"):
+            self.assertIn(guard, popup)
+        for effect in ("LiSend", "SetTimer(", "Sleep(", "ExecMethod(", "SetDeviceGammaRamp"):
+            self.assertNotIn(effect, popup)
+        overlay = source("app/streaming/input/leveloverlay.h")
+        for mark in ("최소 %1%", "최대 %1%", "기본 100%", "변동 없음", "range.fraction(value)"):
+            self.assertIn(mark, overlay)
+
     def test_four_contacts_stay_local(self):
         code = source("app/streaming/input/desktoptouch.cpp")
         self.assertIn("m_ContactIds.size() > 4", code)
