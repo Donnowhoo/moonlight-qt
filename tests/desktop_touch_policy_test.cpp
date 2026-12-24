@@ -1,4 +1,8 @@
 #include "../app/streaming/input/touchpolicy.h"
+// The full application may include Win32's function-like macros first.
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include "../app/streaming/input/touchgestures.h"
 #include <cassert>
 #include <iostream>

@@ -273,7 +273,7 @@ private:
         if (!travel.directed(2)) return 90u;
         if (a.dy()*b.dy() <= 0 || std::abs(b.dy()) < 0.8*std::abs(b.dx())) return 16u;
         const double joint = std::abs(a.dy());
-        const double share = joint/std::max(1., travel.reach);
+        const double share = joint/(std::max)(1., travel.reach);
         const double support = std::clamp((joint-2.)*0.5,0.,1.)*std::clamp(share*2.,0.,1.);
         return 16u + uint32_t(std::lround(74.*support));
     }
@@ -356,7 +356,7 @@ private:
         const double fit = std::hypot(dot, cross);
         const double angle = std::atan2(cross, dot);
         const double degrees = 180.0 / 3.141592653589793;
-        const double error=std::sqrt(std::max(0.,(radius2+current2-2*fit)/4));
+        const double error=std::sqrt((std::max)(0.,(radius2+current2-2*fit)/4));
         if (control == Undecided) {
             if (moving < 3 || fit < 0.7 * radius2 || fit > 1.3 * radius2) return;
             const double arc = std::abs(angle) * std::sqrt(radius2 / 4);
@@ -379,7 +379,7 @@ private:
         // motion and let the user reverse direction without lifting.
         double value = (control == Vertical ? -dy : dx) / 22;
         if (control == Turn) {
-            if (fit < 0.5 * radius2 || error>std::max(12.,std::sqrt(radius2)*0.17)) return;
+            if (fit < 0.5 * radius2 || error>(std::max)(12.,std::sqrt(radius2)*0.17)) return;
             rotation += std::remainder((angle - lastAngle) * degrees, 360.0);
             lastAngle = angle;
             value = rotation / 6;
