@@ -13,6 +13,14 @@ public:
     enum Kind { Tap, PointTo, LeftDown, LeftUp, MiddleDown, MiddleUp, Move,
                 Wheel, ScrollEnd, RightClick, Keyboard, Copy, Paste, SelectAll, Undo };
     struct Point { double x = 0, y = 0; };
+    struct TapSurface {
+        int64_t device;
+        int width, height, cell;
+        bool operator==(const TapSurface& other) const {
+            return device == other.device && width == other.width &&
+                   height == other.height && cell == other.cell;
+        }
+    };
     struct Output {
         Kind kind;
         double x = 0, y = 0;
@@ -21,6 +29,7 @@ public:
     };
 
     bool deciding() const { return waiting; }
+    void forgetTap() { haveTap = false; }
     template<class Sink> void down(int id, Point p, uint32_t now, Sink sink) {
         if (find(id) || mode == Suppressed || mode == ThreeEnd) return;
         waiting = false;
@@ -101,7 +110,8 @@ public:
         if (waiting && uint32_t(now - motionStarted) >= 90) classify(now, sink);
     }
 
-    template<class Sink> void up(int id, Point p, uint32_t now, Sink sink) {
+    template<class Sink> void up(int id, Point p, uint32_t now, Sink sink,
+                                const TapSurface* direct = nullptr) {
         auto f = find(id);
         if (!f) return;
         waiting = false;
@@ -111,8 +121,24 @@ public:
             mode = Suppressed;
         }
         f->update(p);
-        if (mode == One && f->peak <= slop && uint32_t(now - started) <= 250) {
-            sink(Output{Tap, f->start.x, f->start.y});
+        const bool tap = mode == One && f->peak <= slop && uint32_t(now - started) <= 250;
+        if (!tap || !direct) forgetTap();
+        if (tap) {
+            // Taps are sent on lift. Keep the first click immediate and only
+            // adjust the position of a confirmed second tap, never a stroke.
+            Point target = f->start;
+            if (direct && haveTap && *direct == tapSurface &&
+                uint32_t(now - tapTime) <= 250 && distance(target, tapPoint) <= 16.0) {
+                target = tapPoint;
+                forgetTap(); // The next tap starts a fresh pair.
+            }
+            else if (direct) {
+                tapSurface = *direct;
+                tapPoint = target;
+                tapTime = now;
+                haveTap = true;
+            }
+            sink(Output{Tap, target.x, target.y});
         }
         else if (holding()) {
             if (mode == Drag && f == &fingers[1]) move(p, sink);
@@ -158,6 +184,7 @@ public:
     }
 
     template<class Sink> void cancel(Sink sink) {
+        forgetTap();
         release(sink);
         mode = Idle;
         count = 0;
@@ -184,6 +211,10 @@ private:
     uint32_t started = 0, motionStarted = 0;
     bool candidate = false, pending = false, waiting = false, threeTap = false;
     Point last{}, cursor{}, stroke{};
+    TapSurface tapSurface{};
+    Point tapPoint{};
+    uint32_t tapTime = 0;
+    bool haveTap = false;
     Contact* find(int id) {
         for (unsigned i = 0; i < count; ++i) if (fingers[i].id == id) return &fingers[i];
         return nullptr;

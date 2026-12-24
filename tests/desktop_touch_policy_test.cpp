@@ -138,12 +138,99 @@ int gestureTests()
     return tests;
 }
 
+int doubleTapTests()
+{
+    int tests = 0;
+    const G::TapSurface panel{42, 2880, 1800, 112};
+    auto tap = [](Trace& a, double x, double y, uint32_t t, const G::TapSurface* surface) {
+        a.down(7, x, y, t - 40);
+        a.move(7, x + 2, y - 2, t - 15);
+        a.g.up(7, {x + 1, y + 3}, t, a.sink(), surface);
+    };
+    for (uint32_t t : {100u, UINT32_MAX - 90}) {
+        Trace a;
+        tap(a, 100, 200, t, &panel);
+        a.expect({G::Tap});
+        tap(a, 110, 211, t + 156, &panel);
+        a.expect({G::Tap, G::Tap});
+        assert(a.out[1].x == 100 && a.out[1].y == 200);
+        tap(a, 112, 212, t + 300, &panel);
+        assert(a.out[2].x == 112 && a.out[2].y == 212);
+        ++tests;
+    }
+    for (int i = 0; i < 8; ++i) {
+        Trace a;
+        auto other = panel;
+        tap(a, 0, 0, 100, &panel);
+        if (i == 1) ++other.device;
+        if (i == 2) ++other.width;
+        if (i == 3) ++other.height;
+        if (i == 4) ++other.cell;
+        double y = i == 5 ? 1 : 0;
+        tap(a, 16, y, i == 6 ? 351 : 350, i == 7 ? nullptr : &other);
+        assert(a.out[1].x == (i == 0 ? 0 : 16));
+        assert(a.out[1].y == y);
+        ++tests;
+    }
+    for (int i = 0; i < 7; ++i) {
+        Trace a;
+        tap(a, 0, 0, 100, i == 0 ? nullptr : &panel);
+        if (i == 1) a.g.cancel(a.sink());
+        if (i == 2) a.g.forgetTap();
+        if (i == 3) {
+            a.down(1, 2, 2, 120); a.down(2, 100, 100, 130);
+            a.up(2, 100, 100, 150); a.up(1, 2, 2, 155);
+            a.expect({G::Tap, G::RightClick});
+        }
+        if (i == 4) {
+            a.down(1, 2, 2, 120); a.move(1, 14, 2, 140);
+            a.g.up(1, {14, 2}, 150, a.sink(), &panel);
+            a.expect({G::Tap, G::PointTo});
+        }
+        if (i == 5) {
+            a.down(1, 2, 2, 120); a.g.up(1, {14, 2}, 150, a.sink(), &panel);
+            a.expect({G::Tap});
+        }
+        if (i == 6) tap(a, 4, 4, 180, nullptr);
+        tap(a, 6, 5, 260, &panel);
+        assert(a.out.back().x == 6 && a.out.back().y == 5);
+        ++tests;
+    }
+    return tests;
+}
+
 int scrollTests()
 {
     using Scroll = DesktopTouch::KineticScroll;
     int tests = 0;
-    // A fixed path must follow the finger 1:1 until release. Release speed
-    // controls BOTH duration and distance. High velocities cannot all plateau.
+    // A fixed path should accelerate smoothly before release as well as
+    // during the glide. Neither the sampling rate nor split fingers add gain.
+    for (int sign : {-1, 1}) {
+        int prior = 0;
+        for (uint32_t ms : {96u,48u,24u,12u,6u}) {
+            Scroll s(100);
+            s.sample(ms, sign * 24, ms);
+            s.sample(ms, sign * 24, 0);
+            int delta = sign * s.tick(ms);
+            if (ms == 96) assert(delta == 120);
+            if (ms == 24) assert(delta == 171);
+            assert(delta > prior && delta <= 222);
+            prior = delta;
+        }
+        assert(prior > 210);
+        ++tests;
+    }
+    for (uint32_t interval : {4u,8u,16u,32u}) {
+        Scroll s(100);
+        int total = 0;
+        for (uint32_t t = interval; t <= 160; t += interval) {
+            s.sample(t, 2 * interval, interval);
+            total += s.tick(t);
+        }
+        total += s.tick(168);
+        assert(std::abs(total - 1140) <= 1);
+        ++tests;
+    }
     auto fling = [](unsigned dt, double delta, int& duration) {
         Scroll scroll(100);
         int direct = 0;
@@ -151,7 +238,7 @@ int scrollTests()
             scroll.sample(i * dt, delta, dt);
             direct += scroll.tick(i * dt);
         }
-        assert(std::abs(direct - 6 * delta * 2.5) <= 1);
+        assert(direct >= 6 * delta * 2.5 - 1 && direct <= 6 * delta * 2.5 * 1.85);
         unsigned release = 6 * dt;
         scroll.release(release);
         int tail = 0;
@@ -290,6 +377,7 @@ int main()
         }
     }
     tests += gestureTests();
+    tests += doubleTapTests();
     tests += scrollTests();
     std::cout << tests << " desktop touch policy scenarios passed\n";
 }

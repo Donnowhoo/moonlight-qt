@@ -27,15 +27,23 @@ public:
             sent = now - 8;
             last = now - (std::max)(8u, elapsed);
         }
-        // Position follows the hand without a gain change at lift. Only the
-        // velocity estimate restarts after a pause or meaningful reversal.
+        // SDL can report the two halves of a stroke at the same timestamp.
+        // Apply gain to their combined delta without double counting.
+        if (!count || now != last) {
+            segment = weightedSegment = 0;
+            segmentMs = (std::max)(4u, elapsed);
+        }
+        segment += dy;
+        double weighted = segment * gain(segment / segmentMs);
+        units += (weighted - weightedSegment) * scale;
+        weightedSegment = weighted;
+        // Estimate release speed from raw, unaccelerated positions.
         if (count == 0 || uint32_t(now - last) > 90 || (dy * previous < 0 && std::abs(dy) >= 1)) {
             count = 0;
             append(last);
         }
         if (std::abs(dy) >= 1 || count == 1) previous = dy;
         position += dy;
-        units += dy * scale;
         append(now);
         last = now;
     }
@@ -53,7 +61,7 @@ public:
         static const double power = 1.0 / (std::log(0.78) / std::log(0.9) - 1.0);
         double seconds = std::pow(0.35 * std::abs(v) / friction, power);
         duration = seconds * 1000;
-        distance = 0.35 * v * seconds;
+        distance = 0.35 * v * seconds * gain(v / 1000);
         travelled = 0;
         start = frame = now;
         gliding = true;
@@ -84,9 +92,18 @@ private:
     std::array<Sample, 32> history{};
     unsigned count = 0, next = 0;
     double scale, units = 0, position = 0, previous = 0;
+    double segment = 0, weightedSegment = 0;
+    uint32_t segmentMs = 0;
     double duration = 0, distance = 0, travelled = 0;
     bool tracking = false, gliding = false;
     uint32_t last = 0, sent = 0, start = 0, frame = 0;
+
+    // Original response through 500 DIPs/s, half boost at 2000 DIPs/s.
+    // The bounded gain affects wheel travel without extending the glide.
+    static double gain(double dipPerMs) {
+        double excess = (std::max)(0.0, std::abs(dipPerMs) - 0.5);
+        return 1 + 0.85 * excess * excess / (2.25 + excess * excess);
+    }
 
     void append(uint32_t time) {
         auto& newest = history[(next + 31) % 32];

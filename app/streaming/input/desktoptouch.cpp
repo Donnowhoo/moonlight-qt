@@ -188,6 +188,7 @@ void DesktopTouchController::physicalKey(short code, char action, char mods, cha
     unsigned vk = static_cast<unsigned short>(code) & 0xFF;
     bool down = action == KEY_ACTION_DOWN;
     if (down && !ready()) return;
+    if (down) m_Gestures.forgetTap();
     if (down && m_Scroll.active()) cancelGesture("physical-key");
     int change = m_Keys.set(vk, DesktopTouch::KeyOwners::Physical, down);
     if (down) {
@@ -427,7 +428,11 @@ bool DesktopTouchController::finger(SDL_TouchFingerEvent* event)
         DesktopTouch::TouchGestures::Point point{event->x * w / scale, event->y * h / scale};
         auto sink = [this, now](DesktopTouch::TouchGestures::Output o) { multiAction(o, now); };
         if (down) m_Gestures.down(it->second, point, now, sink);
-        else if (event->type == SDL_FINGERUP) m_Gestures.up(it->second, point, now, sink);
+        else if (event->type == SDL_FINGERUP) {
+            const DesktopTouch::TouchGestures::TapSurface surface{event->touchId, w, h, m_Cell};
+            const bool directLeft = m_AbsoluteTouch && !m_RightNext && !m_Braking && !m_Testing && !modifiers();
+            m_Gestures.up(it->second, point, now, sink, directLeft ? &surface : nullptr);
+        }
         else m_Gestures.motion(it->second, point, now, sink);
     }
     if (event->type == SDL_FINGERUP) {
@@ -628,6 +633,7 @@ void DesktopTouchController::pointer(int phase, int x, int y)
 {
     if (phase == 0) {
         if (GetForegroundWindow() != m_Owner || m_PointerActive) return;
+        m_Gestures.forgetTap();
         if (!m_Input.isCaptureActive()) m_Input.setCaptureActive(true);
         m_Scroll.cancel();
         m_PointerActive = true;
