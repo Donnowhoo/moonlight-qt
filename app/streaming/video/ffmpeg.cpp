@@ -303,6 +303,16 @@ void FFmpegVideoDecoder::reset()
 
     if (m_CurrentTestMode != TestMode::TestFrameOnly) {
         logVideoStats(m_GlobalVideoStats, "Global video stats");
+#ifdef Q_OS_WIN
+        if (m_DesktopBacklog.peakWaitUs) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "Desktop recovery: queue peak %.2f ms, queue+decode peak %.2f ms, pending peak %u on late frames, skipped presentations %u",
+                        m_MaxQueueUs / 1000.0, m_DesktopBacklog.peakWaitUs / 1000.0,
+                        m_DesktopBacklog.peakPending, m_DesktopBacklog.skipped);
+        }
+        m_DesktopBacklog = {};
+        m_MaxQueueUs = m_NextRecoveryLogUs = 0;
+#endif
     }
     else {
         // Test-only decoders can't have any frames submitted
@@ -2023,6 +2033,7 @@ void FFmpegVideoDecoder::decoderThreadProc()
                     // Capture a frame timestamp to measuring pacing delay
                     frame->pkt_dts = LiGetMicroseconds();
 
+                    bool skipPresentation = false;
                     if (!m_FrameInfoQueue.isEmpty()) {
                         // Data buffers in the DU are not valid here!
                         DECODE_UNIT du = m_FrameInfoQueue.dequeue();
@@ -2034,12 +2045,28 @@ void FFmpegVideoDecoder::decoderThreadProc()
 
                         // Store the presentation time (90 kHz timebase)
                         frame->pts = (int64_t)du.rtpTimestamp;
+#ifdef Q_OS_WIN
+                        if (Session::get()->singlePacingRequested()) {
+                            const auto now = static_cast<uint64_t>(frame->pkt_dts);
+                            const auto age = du.enqueueTimeUs && now > du.enqueueTimeUs ? now - du.enqueueTimeUs : 0;
+                            // No queue query on the normal path. The decoder has already
+                            // consumed this reference; only the presentation can be skipped.
+                            const int pending = m_StreamFps > 0 && age >= 2000000U / static_cast<unsigned>(m_StreamFps)
+                                    ? LiGetPendingVideoFrames() : 0;
+                            skipPresentation = m_DesktopBacklog.catchUp(age, m_StreamFps, pending, du.frameType == FRAME_TYPE_IDR);
+                        }
+#endif
                     }
 
                     m_ActiveWndVideoStats.decodedFrames++;
 
                     // Queue the frame for rendering (or render now if pacer is disabled)
-                    m_Pacer->submitFrame(frame);
+                    if (skipPresentation) {
+                        av_frame_free(&frame);
+                    }
+                    else {
+                        m_Pacer->submitFrame(frame);
+                    }
                 }
                 else if (err == AVERROR(EAGAIN)) {
                     VIDEO_FRAME_HANDLE handle;
@@ -2119,7 +2146,13 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     m_BwTracker.AddBytes(du->fullLength);
 
     // Flip stats windows roughly every second
-    if (LiGetMicroseconds() > m_ActiveWndVideoStats.measurementStartUs + 1000000) {
+    const auto nowUs = LiGetMicroseconds();
+#ifdef Q_OS_WIN
+    if (Session::get()->singlePacingRequested() && du->enqueueTimeUs && nowUs >= du->enqueueTimeUs) {
+        m_MaxQueueUs = (std::max)(m_MaxQueueUs, static_cast<uint64_t>(nowUs - du->enqueueTimeUs));
+    }
+#endif
+    if (nowUs > m_ActiveWndVideoStats.measurementStartUs + 1000000) {
         // Update overlay stats if it's enabled
         if (Session::get()->getOverlayManager().isOverlayEnabled(Overlay::OverlayDebug)) {
             VIDEO_STATS lastTwoWndStats = {};
@@ -2150,6 +2183,17 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
 
         // Accumulate these values into the global stats
         addVideoStats(m_ActiveWndVideoStats, m_GlobalVideoStats);
+#ifdef Q_OS_WIN
+        if (Session::get()->singlePacingRequested() && nowUs >= m_NextRecoveryLogUs &&
+                (m_ActiveWndVideoStats.networkDroppedFrames || m_ActiveWndVideoStats.pacerDroppedFrames)) {
+            m_NextRecoveryLogUs = nowUs + 5000000;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "Desktop loss window: received %u, missing %u, jitter %u, RTT %u ms, variance %u ms, catch-up total %u",
+                        m_ActiveWndVideoStats.receivedFrames, m_ActiveWndVideoStats.networkDroppedFrames,
+                        m_ActiveWndVideoStats.pacerDroppedFrames, m_GlobalVideoStats.lastRtt,
+                        m_GlobalVideoStats.lastRttVariance, m_DesktopBacklog.skipped);
+        }
+#endif
 
         // Move this window into the last window slot and clear it for next window
         SDL_memcpy(&m_LastWndVideoStats, &m_ActiveWndVideoStats, sizeof(m_ActiveWndVideoStats));

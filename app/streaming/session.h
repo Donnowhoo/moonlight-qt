@@ -124,6 +124,7 @@ public:
     }
 
     const char* spanBudgetText() const { return m_SpanBudgetText.constData(); }
+    bool singlePacingRequested() const { return m_SinglePacing; }
 
 #ifdef Q_OS_WIN32
     // The input and render threads share only the session-local SDR correction.
@@ -261,6 +262,7 @@ private:
     bool m_IsFullScreen;
     bool m_SpanMode;            // Dual monitor mode is active for this session
     bool m_SpanAutomatic = false;
+    bool m_SinglePacing = false;
     int m_SpanLinkKbps = 0;
     QByteArray m_SpanBudgetText;
     SpanTransport::RepairLog m_SpanRepairLog;

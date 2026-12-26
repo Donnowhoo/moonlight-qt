@@ -716,7 +716,7 @@ Flickable {
                     Button {
                         id: resetBitrateButton
                         text: qsTr("Use Default (%1 Mbps)").arg(StreamingPreferences.getDefaultBitrate(StreamingPreferences.width, StreamingPreferences.height, StreamingPreferences.fps, StreamingPreferences.enableYUV444) / 1000.0)
-                        visible: (spanAllDisplaysCheck.checked && !StreamingPreferences.autoAdjustBitrate) ||
+                        visible: ((Qt.platform.os === "windows" || spanAllDisplaysCheck.checked) && !StreamingPreferences.autoAdjustBitrate) ||
                                  StreamingPreferences.bitrateKbps !== StreamingPreferences.getDefaultBitrate(StreamingPreferences.width, StreamingPreferences.height, StreamingPreferences.fps, StreamingPreferences.enableYUV444)
                         onClicked: {
                             var defaultBitrate = StreamingPreferences.getDefaultBitrate(StreamingPreferences.width, StreamingPreferences.height, StreamingPreferences.fps, StreamingPreferences.enableYUV444)
@@ -725,6 +725,16 @@ Flickable {
                             slider.value = defaultBitrate
                         }
                     }
+                }
+
+                Label {
+                    visible: Qt.platform.os === "windows" && !spanAllDisplaysCheck.checked
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    font.pointSize: 10
+                    text: StreamingPreferences.autoAdjustBitrate
+                          ? qsTr("한 화면 자동 · 지원하는 Sunshine에서 영상 손실이 계속되면 전송량을 낮추고 안정되면 복원합니다. 슬라이더를 움직이면 수동으로 바뀝니다.")
+                          : qsTr("한 화면 수동 · 지정한 전송량을 유지합니다. 자동 조절을 켜려면 기본값을 누르세요.")
                 }
 
                 Label {

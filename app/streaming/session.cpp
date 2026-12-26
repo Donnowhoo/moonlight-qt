@@ -150,7 +150,7 @@ void Session::clConnectionTerminated(int errorCode)
 
 void Session::clLogMessage(const char* format, ...)
 {
-    if (s_ActiveSession && s_ActiveSession->m_SpanMode &&
+    if (s_ActiveSession && (s_ActiveSession->m_SpanMode || s_ActiveSession->m_SinglePacing) &&
             !s_ActiveSession->m_SpanRepairLog.keep(format)) {
         return;
     }
@@ -694,8 +694,8 @@ bool Session::initialize(QQuickWindow* qtWindow)
     m_StreamConfig.fps = m_Preferences->fps;
     m_StreamConfig.bitrate = m_Preferences->bitrateKbps;
 
+    m_SpanAutomatic = SpanTransport::automaticBudget(m_Preferences->autoAdjustBitrate, m_Preferences->explicitCliBitrate);
     if (m_SpanMode) {
-        m_SpanAutomatic = m_Preferences->autoAdjustBitrate && !m_Preferences->explicitCliBitrate;
         const auto combinedDefault = StreamingPreferences::getDefaultBitrate(m_StreamConfig.width,
                                                                              m_StreamConfig.height,
                                                                              m_StreamConfig.fps,
@@ -1341,8 +1341,9 @@ private:
 
         // Finish cleanup of the connection state
         LiStopConnection();
-        if (m_Session->m_SpanMode) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Dual monitor mode: %u repair log messages (sampled)",
+        if (m_Session->m_SpanMode || m_Session->m_SinglePacing) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "%s monitor mode: %u repair log messages (sampled)",
+                        m_Session->m_SpanMode ? "Dual" : "Single",
                         m_Session->m_SpanRepairLog.count());
         }
 
@@ -1783,6 +1784,13 @@ bool Session::startConnectionAsync()
         }
 #endif
     }
+#ifdef Q_OS_WIN
+    else {
+        extraLaunchParameters = QString::fromLatin1(SpanTransport::singleRequest(
+            m_SpanMode, m_Computer->isNvidiaServerSoftware, m_SpanAutomatic));
+        m_SinglePacing = !extraLaunchParameters.isEmpty();
+    }
+#endif
 
     try {
         NvHTTP http(m_Computer);
@@ -1879,8 +1887,8 @@ bool Session::startConnectionAsync()
                                                                          false);
     }
 
-    if (m_SpanMode) {
-        m_SpanBudgetText = QByteArray("Dual ") + (m_SpanAutomatic ? "auto" : "manual") +
+    if (m_SpanMode || m_SinglePacing) {
+        m_SpanBudgetText = QByteArray(m_SpanMode ? "Dual " : "Single ") + (m_SpanAutomatic ? "auto" : "manual") +
                 " budget " + QByteArray::number(m_StreamConfig.bitrate / 1000.0, 'f', 1) + " Mbps";
         if (m_SpanLinkKbps > 0) {
             m_SpanBudgetText += "  |  Ethernet RX " + QByteArray::number(m_SpanLinkKbps / 1000) + " Mbps";

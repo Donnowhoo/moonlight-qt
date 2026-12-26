@@ -12,6 +12,42 @@ namespace SpanTransport {
 // Query the receive rate of the route to this host once, without sending packets.
 int ethernetKbps(const QHostAddress& address);
 
+inline bool automaticBudget(bool automatic, bool explicitCli)
+{
+    return automatic && !explicitCli;
+}
+
+// Single-display negotiation is independent of span geometry and input mapping.
+inline const char* singleRequest(bool span, bool nvidia, bool automatic)
+{
+    if (span || nvidia) return "";
+    return automatic ? "&sunshineSinglePacing=auto" : "&sunshineSinglePacing=manual";
+}
+
+// After a decoder stall, avoid presenting every stale intermediate image.
+// Never discard an encoded reference, a refresh frame, or the tail of a burst.
+struct DesktopBacklog
+{
+    unsigned consecutive = 0;
+    unsigned skipped = 0;
+    unsigned peakPending = 0;
+    std::uint64_t peakWaitUs = 0;
+
+    bool catchUp(std::uint64_t waitUs, int fps, int pending, bool refresh)
+    {
+        peakWaitUs = (std::max)(peakWaitUs, waitUs);
+        if (pending > 0) peakPending = (std::max)(peakPending, static_cast<unsigned>(pending));
+        if (refresh || fps <= 0 || pending < 3 || consecutive >= 2 ||
+                waitUs < 2000000U / static_cast<unsigned>(fps)) {
+            consecutive = 0;
+            return false;
+        }
+        ++consecutive;
+        ++skipped;
+        return true;
+    }
+};
+
 inline int selectKbps(int requested, int combinedDefault, bool automatic, int linkKbps)
 {
     if (!automatic) return requested;

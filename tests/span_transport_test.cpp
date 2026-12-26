@@ -8,6 +8,32 @@
 int main()
 {
     using namespace SpanTransport;
+    assert(!automaticBudget(true, true) && !automaticBudget(false, false));
+    assert(automaticBudget(true, false));
+    assert(!*singleRequest(true, false, true));
+    assert(!*singleRequest(false, true, true));
+    assert(std::strcmp(singleRequest(false, false, true), "&sunshineSinglePacing=auto") == 0);
+    assert(std::strcmp(singleRequest(false, false, false), "&sunshineSinglePacing=manual") == 0);
+    DesktopBacklog q;
+    assert(!q.catchUp(100000, 0, 12, false));
+    assert(!q.catchUp(33000, 60, 12, false));
+    assert(!q.catchUp(60000, 60, 2, false));
+    assert(!q.catchUp(60000, 60, 14, true));
+    assert(q.catchUp(60000, 60, 5, false));
+    assert(q.catchUp(50000, 60, 4, false));
+    assert(!q.catchUp(40000, 60, 3, false));
+    assert(!q.catchUp(35000, 60, 1, false));
+    assert(q.peakWaitUs == 100000 && q.peakPending == 14 && q.skipped == 2);
+    for (int fps : {30, 60, 120, 144, 240}) {
+        for (int i = 0; i < 10000; ++i) {
+            assert(!q.catchUp(1000000 / fps, fps, 0, false));
+        }
+        for (int pending = 14; pending >= 0; --pending) {
+            const bool skip = q.catchUp(95000, fps, pending, false);
+            assert(q.consecutive <= 2 && (!skip || pending >= 3));
+        }
+    }
+    std::cout << "PASS desktop pacing requests and bounded recovery on 50000 healthy frames and five bursts\n";
     // 4480x1440 at 144 FPS. Check explicit values even on a slower route.
     assert(selectKbps(60000, 99000, false, 100000) == 60000);
     assert(selectKbps(110000, 99000, false, 100000) == 110000);
