@@ -1789,6 +1789,13 @@ bool Session::startConnectionAsync()
         extraLaunchParameters = QString::fromLatin1(SpanTransport::singleRequest(
             m_SpanMode, m_Computer->isNvidiaServerSoftware, m_SpanAutomatic));
         m_SinglePacing = !extraLaunchParameters.isEmpty();
+        // Only Desktop opts in. Store games and unknown/custom app names keep their own input settings.
+        const QString name = m_App.name.trimmed();
+        if (m_SinglePacing && !m_App.isAppCollectorGame &&
+                (name.compare(QStringLiteral("Desktop"), Qt::CaseInsensitive) == 0 ||
+                 name == QStringLiteral("\ubc14\ud0d5 \ud654\uba74") || name == QStringLiteral("\ubc14\ud0d5\ud654\uba74"))) {
+            extraLaunchParameters += QStringLiteral("&sunshineDesktopPointer=1");
+        }
     }
 #endif
 
@@ -1802,7 +1809,7 @@ bool Session::startConnectionAsync()
                       m_InputHandler->getAttachedGamepadMask(),
                       !m_Preferences->multiController,
                       rtspSessionUrl,
-                      extraLaunchParameters);
+                      extraLaunchParameters, &m_DesktopPointer);
     } catch (const GfeHttpResponseException& e) {
         emit displayLaunchError(tr("Host returned error: %1").arg(e.toQString()));
         return false;
@@ -2077,6 +2084,9 @@ void Session::exec()
         }
     }
 
+#ifdef Q_OS_WIN32
+    if (m_DesktopPointer) m_InputHandler->enableDesktopPointer();
+#endif
     m_InputHandler->setWindow(m_Window);
 
     QSvgRenderer svgIconRenderer(QString(":/res/moonlight.svg"));

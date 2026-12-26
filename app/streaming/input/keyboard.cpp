@@ -68,6 +68,10 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
         break;
 
     case KeyComboToggleMouseMode:
+#ifdef Q_OS_WIN32
+        if (!pointerModeAvailable()) break;
+        if (m_DesktopPointer && m_LocalActive && !syncLocalCursor(false)) break;
+#endif
         // Spanned displays require absolute coordinates for host monitor mapping.
         if (m_AbsoluteMouseModeForced) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -85,16 +89,37 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
         m_AbsoluteMouseMode = !m_AbsoluteMouseMode;
 
         // Recapture input
+#ifdef Q_OS_WIN32
+        m_TouchPointer = false;
+#endif
         setCaptureActive(true);
+#ifdef Q_OS_WIN32
+        showPointerMode();
+#endif
         break;
 
     case KeyComboToggleCursorHide:
+#ifdef Q_OS_WIN32
+        if (m_DesktopPointer) {
+            if (!pointerModeAvailable()) break;
+            if (m_AbsoluteMouseMode) {
+                m_LocalPreferred = !m_LocalPreferred;
+                m_TouchPointer = false;
+                if (!syncLocalCursor(isCaptureActive())) m_LocalPreferred = !m_LocalPreferred;
+            }
+            showPointerMode();
+            break;
+        }
+#endif
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Detected show mouse combo");
 
         if (!SDL_GetRelativeMouseMode()) {
             m_MouseCursorCapturedVisibilityState = !m_MouseCursorCapturedVisibilityState;
             SDL_ShowCursor(m_MouseCursorCapturedVisibilityState);
+#ifdef Q_OS_WIN32
+            showPointerMode();
+#endif
         }
         else {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,

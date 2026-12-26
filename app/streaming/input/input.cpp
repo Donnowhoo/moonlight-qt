@@ -225,6 +225,7 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
 SdlInputHandler::~SdlInputHandler()
 {
 #ifdef Q_OS_WIN32
+    reportPointer(true);
     delete m_DesktopTouch;
     m_DesktopTouch = nullptr;
 #endif
@@ -320,6 +321,7 @@ int SdlInputHandler::desktopTouchWaitMillis() const
 bool SdlInputHandler::pollDesktopTouch()
 {
 #ifdef Q_OS_WIN32
+    if (m_DesktopPointer && m_PointerStats.samples) reportPointer(false);
     if (m_DesktopTouch) {
         m_DesktopTouch->tick();
         return m_DesktopTouch->disconnectRequested();
@@ -343,6 +345,15 @@ void SdlInputHandler::forceAbsoluteMouseMode()
 
 void SdlInputHandler::notifyFocusLost()
 {
+#ifdef Q_OS_WIN32
+    m_ModeNotice.hide();
+    if (m_DesktopPointer) {
+        m_PointerFocused = false;
+        releasePointerButtons();
+        syncLocalCursor(false);
+        SDL_ShowCursor(SDL_ENABLE);
+    }
+#endif
     // Release mouse cursor when another window is activated (e.g. by using ALT+TAB).
     // This lets user to interact with our window's title bar and with the buttons in it.
     // Doing this while the window is full-screen breaks the transition out of FS
@@ -358,6 +369,12 @@ void SdlInputHandler::notifyFocusLost()
 
 void SdlInputHandler::notifyFocusGained()
 {
+#ifdef Q_OS_WIN32
+    if (m_DesktopPointer) {
+        m_PointerFocused = true;
+        syncLocalCursor(isCaptureActive());
+    }
+#endif
 }
 
 bool SdlInputHandler::isCaptureActive()
@@ -425,6 +442,10 @@ void SdlInputHandler::setCaptureActive(bool active)
 {
 #ifdef Q_OS_WIN32
     if (!active && m_DesktopTouch) raiseAllKeys();
+    if (m_DesktopPointer) {
+        if (!active) releasePointerButtons();
+        syncLocalCursor(active);
+    }
 #endif
     if (active) {
         // If we're in relative mode, try to activate SDL's relative mouse mode
@@ -500,6 +521,10 @@ void SdlInputHandler::handleTouchFingerEvent(SDL_TouchFingerEvent* event)
 #endif
 
 #ifdef Q_OS_WIN32
+    if (m_DesktopPointer && event->type == SDL_FINGERDOWN && !m_TouchPointer && !m_PointerButtons) {
+        m_TouchPointer = true;
+        syncLocalCursor(isCaptureActive());
+    }
     if (m_DesktopTouch && m_DesktopTouch->finger(event)) return;
 #endif
     if (m_AbsoluteTouchMode) {

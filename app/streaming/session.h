@@ -263,6 +263,7 @@ private:
     bool m_SpanMode;            // Dual monitor mode is active for this session
     bool m_SpanAutomatic = false;
     bool m_SinglePacing = false;
+    bool m_DesktopPointer = false;
     int m_SpanLinkKbps = 0;
     QByteArray m_SpanBudgetText;
     SpanTransport::RepairLog m_SpanRepairLog;

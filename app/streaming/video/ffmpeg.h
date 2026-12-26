@@ -118,6 +118,7 @@ private:
 #ifdef Q_OS_WIN
     SpanTransport::DesktopBacklog m_DesktopBacklog;
     uint64_t m_NextRecoveryLogUs = 0;
+    uint64_t m_NextDisplayLogUs = 0;
     uint64_t m_MaxQueueUs = 0;
 #endif
     VIDEO_STATS m_ActiveWndVideoStats;

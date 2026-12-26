@@ -36,6 +36,7 @@ public:
     void cancelGesture(const char* reason = "action");
     void physicalKey(short key, char action, char modifiers, char flags);
     void physicalMouse(int button, bool down);
+    bool ownsPointer() const { return !m_ContactIds.empty() || m_MultiButton || m_PointerActive || m_Confirming; }
     void finishClick() { if (!m_MultiButton) clearOneShot(); }
     int waitMillis() const {
         if (m_Scroll.active() || m_Gestures.deciding()) return 8;

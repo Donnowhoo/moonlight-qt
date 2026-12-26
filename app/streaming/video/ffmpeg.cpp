@@ -2195,6 +2195,19 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         }
 #endif
 
+#ifdef Q_OS_WIN
+        if (Session::get()->singlePacingRequested() && nowUs >= m_NextDisplayLogUs &&
+                m_ActiveWndVideoStats.renderedFrames && m_ActiveWndVideoStats.decodedFrames) {
+            const auto& w = m_ActiveWndVideoStats;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "Desktop display window: decoded=%u rendered=%u decodeMs=%.2f pacerMs=%.2f renderMs=%.2f",
+                        unsigned(w.decodedFrames), unsigned(w.renderedFrames),
+                        double(w.totalDecodeTimeUs) / (1000.0 * w.decodedFrames),
+                        double(w.totalPacerTimeUs) / (1000.0 * w.renderedFrames),
+                        double(w.totalRenderTimeUs) / (1000.0 * w.renderedFrames));
+            m_NextDisplayLogUs = nowUs + 10000000;
+        }
+#endif
         // Move this window into the last window slot and clear it for next window
         SDL_memcpy(&m_LastWndVideoStats, &m_ActiveWndVideoStats, sizeof(m_ActiveWndVideoStats));
         SDL_zero(m_ActiveWndVideoStats);

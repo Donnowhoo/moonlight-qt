@@ -208,7 +208,7 @@ NvHTTP::startApp(QString verb,
                  int gamepadMask,
                  bool persistGameControllersOnDisconnect,
                  QString& rtspSessionUrl,
-                 const QString& extraQueryParameters)
+                 const QString& extraQueryParameters, bool* desktopPointer)
 {
     int riKeyId;
 
@@ -247,6 +247,10 @@ NvHTTP::startApp(QString verb,
     verifyResponseStatus(response);
 
     rtspSessionUrl = getXmlString(response, "sessionUrl0");
+    if (desktopPointer) {
+        *desktopPointer = extraQueryParameters.contains(QStringLiteral("&sunshineDesktopPointer=1")) &&
+                          getXmlString(response, "SunshineDesktopPointer") == QStringLiteral("1");
+    }
 }
 
 void

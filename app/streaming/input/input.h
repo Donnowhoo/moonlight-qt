@@ -5,6 +5,10 @@
 
 #include "SDL_compat.h"
 #include "desktoptouch.h"
+#ifdef Q_OS_WIN32
+#include "desktopmouse.h"
+#include "modenotice.h"
+#endif
 
 struct GamepadState {
     SDL_GameController* controller;
@@ -167,6 +171,7 @@ public:
     int desktopTouchWaitMillis() const;
     void finishDesktopTouchClick();
 #ifdef Q_OS_WIN32
+    void enableDesktopPointer();
     void writeDesktopTouchDiagnostic(const QString& message);
     QString desktopTouchDiagnosticPath() const { return m_TouchDiagnosticPath; }
 #endif
@@ -176,6 +181,23 @@ public:
 
 private:
 #ifdef Q_OS_WIN32
+    bool m_DesktopPointer = false;
+    bool m_LocalPreferred = false;
+    bool m_LocalActive = false;
+    bool m_TouchPointer = false;
+    bool m_PointerFocused = true;
+    unsigned m_PointerButtons = 0;
+    Uint32 m_PointerLastLog = 0;
+    DesktopMouse::Metrics m_PointerStats;
+    DesktopSuite::Notice m_ModeNotice;
+    void pointerNotice(DesktopSuite::Mode mode);
+    void showPointerMode();
+    bool pointerModeAvailable();
+    bool syncLocalCursor(bool captured);
+    void releasePointerButtons();
+    bool sendDesktopPoint(int x, int y, int w, int h, bool hover, Uint32 stamp, unsigned skipped);
+    bool sendButtonPoint(int x, int y, Uint32 stamp);
+    void reportPointer(bool force);
     DesktopTouchController* m_DesktopTouch = nullptr;
     DesktopTouch::DiagnosticFile m_TouchDiagnostic;
     QString m_TouchDiagnosticPath;

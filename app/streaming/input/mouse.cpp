@@ -4,6 +4,121 @@
 #include "SDL_compat.h"
 #include "streaming/streamutils.h"
 
+#ifdef Q_OS_WIN32
+#include <SDL_syswm.h>
+extern "C" int LiDesktopCursor(int local);
+extern "C" int LiDesktopPosition(short x, short y, short width, short height, int hover, int* depth, int* merged);
+
+void SdlInputHandler::enableDesktopPointer()
+{
+    m_DesktopPointer = m_LocalPreferred = m_AbsoluteMouseMode = true;
+    m_PointerLastLog = SDL_GetTicks();
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Desktop pointer v1 negotiated");
+}
+
+void SdlInputHandler::pointerNotice(DesktopSuite::Mode mode)
+{
+    SDL_SysWMinfo info{};
+    SDL_VERSION(&info.version);
+    if (m_Window && SDL_GetWindowWMInfo(m_Window, &info) && info.subsystem == SDL_SYSWM_WINDOWS) {
+        m_ModeNotice.show(mode, info.info.win.window);
+    }
+}
+
+void SdlInputHandler::showPointerMode()
+{
+    using DesktopSuite::Mode;
+    pointerNotice(!m_AbsoluteMouseMode ? Mode::Relative :
+                  (m_MouseCursorCapturedVisibilityState == SDL_ENABLE ? Mode::Absolute : Mode::RemoteOnly));
+}
+
+bool SdlInputHandler::pointerModeAvailable()
+{
+    if (!DesktopMouse::allowMode(m_AbsoluteMouseModeForced, m_PointerButtons | SDL_GetMouseState(nullptr, nullptr),
+                                m_DesktopTouch && m_DesktopTouch->ownsPointer())) {
+        pointerNotice(m_AbsoluteMouseModeForced ? DesktopSuite::Mode::Locked : DesktopSuite::Mode::Busy);
+        return false;
+    }
+    return true;
+}
+
+bool SdlInputHandler::syncLocalCursor(bool captured)
+{
+    if (!m_DesktopPointer) return false;
+    const bool local = DesktopMouse::allowLocal(true, m_AbsoluteMouseMode, captured,
+                                                 m_PointerFocused, m_LocalPreferred, m_TouchPointer);
+    if (local != m_LocalActive) {
+        if (LiDesktopCursor(local) != 0) {
+            ++m_PointerStats.errors;
+            return false;
+        }
+        m_LocalActive = local;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Desktop pointer: local=%d absolute=%d", int(local), int(m_AbsoluteMouseMode));
+    }
+    m_MouseCursorCapturedVisibilityState = local ? SDL_ENABLE : SDL_DISABLE;
+    if (m_AbsoluteMouseMode && captured) {
+        SDL_ShowCursor(m_MouseCursorCapturedVisibilityState);
+    }
+    return true;
+}
+
+void SdlInputHandler::releasePointerButtons()
+{
+    for (int b = BUTTON_LEFT; b <= BUTTON_X2; ++b) {
+        if (m_PointerButtons & (1u << b)) {
+            if (m_DesktopTouch) m_DesktopTouch->physicalMouse(b, false);
+            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, b);
+        }
+    }
+    m_PointerButtons = 0;
+    m_PendingMouseButtonsAllUpOnVideoRegionLeave = false;
+    SDL_CaptureMouse(SDL_FALSE);
+}
+
+void SdlInputHandler::reportPointer(bool force)
+{
+    auto& stats = m_PointerStats;
+    const auto now = SDL_GetTicks();
+    if (!m_DesktopPointer || (!stats.samples && !stats.errors) || (!force && now - m_PointerLastLog < 10000u)) return;
+    uint32_t rtt = 0, variance = 0;
+    const bool valid = !force && LiGetEstimatedRttInfo(&rtt, &variance);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "Desktop pointer client: samples=%u merged=%u eventAvgMs=%.2f eventMaxMs=%u overFrame=%u "
+                "offerMaxUs=%u pendingMax=%u errors=%u rttValid=%d rttMs=%u varianceMs=%u",
+                stats.samples, stats.skipped, double(stats.total) / (std::max)(1u, stats.samples), stats.peak,
+                stats.overFrame, stats.enqueueUs, stats.depth, stats.errors, int(valid), rtt, variance);
+    stats = {};
+    m_PointerLastLog = now;
+}
+
+bool SdlInputHandler::sendDesktopPoint(int x, int y, int w, int h, bool hover, Uint32 stamp, unsigned skipped)
+{
+    if (w < 2 || h < 2 || w > 32767 || h > 32767) return false;
+    if (m_TouchPointer || (!m_LocalActive && m_LocalPreferred)) {
+        m_TouchPointer = false;
+        syncLocalCursor(true);
+    }
+    const auto p = DesktopMouse::clampPoint(x, y, w, h);
+    int depth = 0, merged = 0;
+    const auto now = SDL_GetTicks();
+    const auto begin = LiGetMicroseconds();
+    const bool ok = LiDesktopPosition(short(p.x), short(p.y), short(w), short(h), hover, &depth, &merged) == 0;
+    m_PointerStats.record(now, stamp, skipped + unsigned(merged), unsigned(depth),
+                          unsigned(LiGetMicroseconds() - begin), !ok);
+    reportPointer(false);
+    return ok;
+}
+
+bool SdlInputHandler::sendButtonPoint(int x, int y, Uint32 stamp)
+{
+    SDL_Rect src{0, 0, m_StreamWidth, m_StreamHeight}, dst{};
+    SDL_GetWindowSize(m_Window, &dst.w, &dst.h);
+    if (dst.w <= 1 || dst.h <= 1) return false;
+    StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
+    return sendDesktopPoint(x - dst.x, y - dst.y, dst.w, dst.h, false, stamp, 0);
+}
+#endif
+
 void SdlInputHandler::notifyMouseLeave()
 {
     if (m_NeedsManualCaptureOnLeave) {
@@ -87,6 +202,27 @@ void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
     // End touch ownership before accepting a physical mouse button. A pending
     // touch timer must never release a physical drag started afterwards.
 #ifdef Q_OS_WIN32
+    if (m_DesktopPointer) {
+        const bool down = event->state == SDL_PRESSED;
+        const unsigned bit = 1u << button;
+        if (!m_PointerFocused || (!down && !(m_PointerButtons & bit))) return;
+        if (m_DesktopTouch) m_DesktopTouch->physicalMouse(button, down);
+        // A stationary click after touch is still anchored at the physical pointer.
+        // Never omit a release if the last position could not be enqueued.
+        if (m_AbsoluteMouseMode && !sendButtonPoint(event->x, event->y, event->timestamp) && down) {
+            if (m_DesktopTouch) m_DesktopTouch->physicalMouse(button, false);
+            return;
+        }
+        if (LiSendMouseButtonEvent(down ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, button) == 0) {
+            if (down) m_PointerButtons |= bit;
+            else m_PointerButtons &= ~bit;
+        } else {
+            ++m_PointerStats.errors;
+            if (down && m_DesktopTouch) m_DesktopTouch->physicalMouse(button, false);
+        }
+        if (!down) finishDesktopTouchClick();
+        return;
+    }
     if (m_DesktopTouch) m_DesktopTouch->physicalMouse(button, event->state == SDL_PRESSED);
 #endif
     LiSendMouseButtonEvent(event->state == SDL_PRESSED ?
@@ -110,6 +246,28 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
     // Batch all pending mouse motion events to save CPU time
     Sint32 x = event->x, y = event->y, xrel = event->xrel, yrel = event->yrel;
     SDL_Event nextEvent;
+#ifdef Q_OS_WIN32
+    Uint32 stamp = event->timestamp;
+    unsigned skipped = 0;
+    if (m_DesktopPointer && !m_PointerFocused) return;
+    if (m_DesktopPointer && m_AbsoluteMouseMode) {
+        // A filtered GETEVENT would reach past queued clicks, wheels and focus changes.
+        // Only collapse a contiguous run of hovers on the same surface and device.
+        while (!m_PointerButtons && !event->state && skipped < 64 &&
+               SDL_PeepEvents(&nextEvent, 1, SDL_PEEKEVENT, SDL_FIRSTEVENT, SDL_LASTEVENT) == 1 &&
+               nextEvent.type == SDL_MOUSEMOTION &&
+               DesktopMouse::canMerge(event->windowID, event->which, event->state,
+                                      nextEvent.motion.windowID, nextEvent.motion.which,
+                                      nextEvent.motion.state, skipped) &&
+               SDL_PeepEvents(&nextEvent, 1, SDL_GETEVENT, SDL_MOUSEMOTION, SDL_MOUSEMOTION) == 1) {
+            x = nextEvent.motion.x;
+            y = nextEvent.motion.y;
+            stamp = nextEvent.motion.timestamp;
+            ++skipped;
+        }
+    }
+    else
+#endif
     while (SDL_PeepEvents(&nextEvent, 1, SDL_GETEVENT, SDL_MOUSEMOTION, SDL_MOUSEMOTION) > 0) {
         event = &nextEvent.motion;
 
@@ -128,6 +286,7 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
     if (m_AbsoluteMouseMode) {
         int windowWidth, windowHeight;
         SDL_GetWindowSize(m_Window, &windowWidth, &windowHeight);
+        if (windowWidth < 2 || windowHeight < 2) return;
 
         SDL_Rect src, dst;
         bool mouseInVideoRegion;
@@ -164,6 +323,12 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
             }
         }
         if (mouseInVideoRegion || m_MouseWasInVideoRegion || m_PendingMouseButtonsAllUpOnVideoRegionLeave) {
+#ifdef Q_OS_WIN32
+            if (m_DesktopPointer) {
+                sendDesktopPoint(x, y, dst.w, dst.h, !m_PointerButtons && !buttonState, stamp, skipped);
+            }
+            else
+#endif
             LiSendMousePositionEvent((short)x, (short)y, dst.w, dst.h);
         }
 
