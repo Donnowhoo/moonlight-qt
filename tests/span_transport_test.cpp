@@ -14,6 +14,19 @@ int main()
     assert(!*singleRequest(false, true, true));
     assert(std::strcmp(singleRequest(false, false, true), "&sunshineSinglePacing=auto") == 0);
     assert(std::strcmp(singleRequest(false, false, false), "&sunshineSinglePacing=manual") == 0);
+    assert(desktopRenderTarget(0, 0, 0, 60) == 0);
+    assert(desktopRenderTarget(2, 2, 16000, 60) == 2);
+    assert(desktopRenderTarget(2, 2, 17000, 60) == 1);
+    assert(desktopRenderTarget(2, 3, 35000, 0) == 2);
+    for (int rate : {30, 60, 90, 120, 144, 240}) {
+        for (int backlog = 1; backlog <= 3; ++backlog) {
+            for (int target = 0; target <= 2; ++target) {
+                assert(desktopRenderTarget(target, backlog, 0, rate) >= 1);
+                const auto keep = desktopRenderTarget(target, backlog, 100000, rate);
+                assert(keep >= 1 && (backlog == 1 || keep == 1));
+            }
+        }
+    }
     DesktopBacklog q;
     assert(!q.catchUp(100000, 0, 12, false));
     assert(!q.catchUp(33000, 60, 12, false));

@@ -6,6 +6,7 @@
 #define DESKTOP_LOCAL  0x44545031u
 #define DESKTOP_HOVER  0x44545032u
 #define DESKTOP_EXACT  0x44545033u
+#define DESKTOP_RELATIVE 0x44545034u
 
 static int offerDesktopPacket(PPACKET_HOLDER holder) {
     holder->channelId = CTRL_CHANNEL_MOUSE;
@@ -13,6 +14,23 @@ static int offerDesktopPacket(PPACKET_HOLDER holder) {
     int result = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
     if (result != LBQ_SUCCESS) freePacketHolder(holder);
     return result;
+}
+
+// Only after the host advertises ordered deltas. A self-contained packet
+// uses the existing reliable mouse FIFO without the legacy 1 ms sleep or
+// mutable global accumulator. A button cannot overtake a pending delta.
+int LiDesktopRelative(short dx, short dy, int* depth) {
+    if (!initialized) return -2;
+    PltLockMutex(&packetQueue.mutex);
+    *depth = packetQueue.currentSize;
+    PltUnlockMutex(&packetQueue.mutex);
+    PPACKET_HOLDER holder = allocatePacketHolder(0);
+    if (!holder) return -1;
+    holder->packet.header.size = BE32(sizeof(NV_REL_MOUSE_MOVE_PACKET) - sizeof(uint32_t));
+    holder->packet.header.magic = LE32(DESKTOP_RELATIVE);
+    holder->packet.mouseMoveRel.deltaX = BE16(dx);
+    holder->packet.mouseMoveRel.deltaY = BE16(dy);
+    return offerDesktopPacket(holder);
 }
 
 int LiDesktopCursor(int local) {

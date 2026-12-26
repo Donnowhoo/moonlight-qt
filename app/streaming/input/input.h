@@ -171,7 +171,7 @@ public:
     int desktopTouchWaitMillis() const;
     void finishDesktopTouchClick();
 #ifdef Q_OS_WIN32
-    void enableDesktopPointer();
+    void enableDesktopPointer(bool orderedRelative);
     void writeDesktopTouchDiagnostic(const QString& message);
     QString desktopTouchDiagnosticPath() const { return m_TouchDiagnosticPath; }
 #endif
@@ -182,6 +182,7 @@ public:
 private:
 #ifdef Q_OS_WIN32
     bool m_DesktopPointer = false;
+    bool m_DesktopRelative = false;
     bool m_LocalPreferred = false;
     bool m_LocalActive = false;
     bool m_TouchPointer = false;

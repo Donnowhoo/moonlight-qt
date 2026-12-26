@@ -70,7 +70,10 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
     case KeyComboToggleMouseMode:
 #ifdef Q_OS_WIN32
         if (!pointerModeAvailable()) break;
-        if (m_DesktopPointer && m_LocalActive && !syncLocalCursor(false)) break;
+        if (m_DesktopPointer) {
+            reportPointer(true);
+            if (m_LocalActive && !syncLocalCursor(false)) break;
+        }
 #endif
         // Spanned displays require absolute coordinates for host monitor mapping.
         if (m_AbsoluteMouseModeForced) {
@@ -94,6 +97,13 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
 #endif
         setCaptureActive(true);
 #ifdef Q_OS_WIN32
+        if (m_DesktopPointer) {
+            m_PointerLastLog = SDL_GetTicks();
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "Desktop pointer mode: absolute=%d relativePath=%d captured=%d local=%d",
+                        int(m_AbsoluteMouseMode), int(m_DesktopRelative && !m_AbsoluteMouseMode),
+                        int(isCaptureActive()), int(m_LocalActive));
+        }
         showPointerMode();
 #endif
         break;

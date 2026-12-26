@@ -173,7 +173,8 @@ public:
              int gamepadMask,
              bool persistGameControllersOnDisconnect,
              QString& rtspSessionUrl,
-             const QString& extraQueryParameters = QString(), bool* desktopPointer = nullptr);
+             const QString& extraQueryParameters = QString(), bool* desktopPointer = nullptr,
+             bool* desktopRelative = nullptr);
 
     QVector<NvApp>
     getAppList();

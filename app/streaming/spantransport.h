@@ -48,6 +48,15 @@ struct DesktopBacklog
     }
 };
 
+// Keep a ready frame when the render queue is continuously occupied.
+// Limit stale bursts without adding a delay to a newly decoded frame.
+inline int desktopRenderTarget(int normal, int pending, std::uint64_t oldestUs, int fps)
+{
+    if (fps <= 0 || pending <= 0) return normal;
+    if (pending >= 2 && oldestUs >= 1000000U / static_cast<unsigned>(fps)) return 1;
+    return (std::max)(1, normal);
+}
+
 inline int selectKbps(int requested, int combinedDefault, bool automatic, int linkKbps)
 {
     if (!automatic) return requested;

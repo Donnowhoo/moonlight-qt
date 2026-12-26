@@ -35,7 +35,7 @@ public:
 
     ~Pacer();
 
-    void submitFrame(AVFrame* frame);
+    void submitFrame(AVFrame* frame, bool desktop = false);
 
     bool initialize(SDL_Window* window, int maxVideoFps, bool enablePacing);
 
@@ -68,6 +68,7 @@ private:
     SDL_Thread* m_VsyncThread;
     AVFrame* m_DeferredFreeFrame;
     bool m_Stopping;
+    bool m_DesktopQueue = false; // Protected by m_FrameQueueLock.
 
     IVsyncSource* m_VsyncSource;
     IFFmpegRenderer* m_VsyncRenderer;

@@ -1,4 +1,5 @@
 #include "pacer.h"
+#include "streaming/spantransport.h"
 #include "streaming/streamutils.h"
 
 #ifdef Q_OS_WIN32
@@ -378,6 +379,12 @@ void Pacer::renderFrame(AVFrame* frame)
     }
 
     // Catch up if we're several frames ahead
+    if (m_DesktopQueue && !m_RenderQueue.isEmpty()) {
+        const auto oldest = static_cast<uint64_t>(m_RenderQueue.head()->pkt_dts);
+        const auto age = oldest && afterRender > oldest ? afterRender - oldest : 0;
+        frameDropTarget = SpanTransport::desktopRenderTarget(frameDropTarget, int(m_RenderQueue.count()),
+                                                            age, m_MaxVideoFps);
+    }
     while (m_RenderQueue.count() > frameDropTarget) {
         AVFrame* frame = m_RenderQueue.dequeue();
 
@@ -400,13 +407,14 @@ void Pacer::dropFrameForEnqueue(QQueue<AVFrame*>& queue)
     }
 }
 
-void Pacer::submitFrame(AVFrame* frame)
+void Pacer::submitFrame(AVFrame* frame, bool desktop)
 {
     // Make sure initialize() has been called
     SDL_assert(m_MaxVideoFps != 0);
 
     // Queue the frame and possibly wake up the render thread
     m_FrameQueueLock.lock();
+    m_DesktopQueue = desktop && m_VsyncSource == nullptr;
     if (m_VsyncSource != nullptr) {
         dropFrameForEnqueue(m_PacingQueue);
         m_PacingQueue.enqueue(frame);

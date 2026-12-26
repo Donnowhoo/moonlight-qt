@@ -2065,7 +2065,7 @@ void FFmpegVideoDecoder::decoderThreadProc()
                         av_frame_free(&frame);
                     }
                     else {
-                        m_Pacer->submitFrame(frame);
+                        m_Pacer->submitFrame(frame, Session::get()->desktopRelativeAvailable());
                     }
                 }
                 else if (err == AVERROR(EAGAIN)) {

@@ -1809,7 +1809,7 @@ bool Session::startConnectionAsync()
                       m_InputHandler->getAttachedGamepadMask(),
                       !m_Preferences->multiController,
                       rtspSessionUrl,
-                      extraLaunchParameters, &m_DesktopPointer);
+                      extraLaunchParameters, &m_DesktopPointer, &m_DesktopRelative);
     } catch (const GfeHttpResponseException& e) {
         emit displayLaunchError(tr("Host returned error: %1").arg(e.toQString()));
         return false;
@@ -2085,7 +2085,7 @@ void Session::exec()
     }
 
 #ifdef Q_OS_WIN32
-    if (m_DesktopPointer) m_InputHandler->enableDesktopPointer();
+    if (m_DesktopPointer) m_InputHandler->enableDesktopPointer(m_DesktopRelative);
 #endif
     m_InputHandler->setWindow(m_Window);
 

@@ -124,6 +124,7 @@ public:
     }
 
     const char* spanBudgetText() const { return m_SpanBudgetText.constData(); }
+    bool desktopRelativeAvailable() const { return m_DesktopRelative; }
     bool singlePacingRequested() const { return m_SinglePacing; }
 
 #ifdef Q_OS_WIN32
@@ -264,6 +265,7 @@ private:
     bool m_SpanAutomatic = false;
     bool m_SinglePacing = false;
     bool m_DesktopPointer = false;
+    bool m_DesktopRelative = false;
     int m_SpanLinkKbps = 0;
     QByteArray m_SpanBudgetText;
     SpanTransport::RepairLog m_SpanRepairLog;

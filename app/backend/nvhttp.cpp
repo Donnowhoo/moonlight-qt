@@ -208,7 +208,7 @@ NvHTTP::startApp(QString verb,
                  int gamepadMask,
                  bool persistGameControllersOnDisconnect,
                  QString& rtspSessionUrl,
-                 const QString& extraQueryParameters, bool* desktopPointer)
+                 const QString& extraQueryParameters, bool* desktopPointer, bool* desktopRelative)
 {
     int riKeyId;
 
@@ -250,6 +250,10 @@ NvHTTP::startApp(QString verb,
     if (desktopPointer) {
         *desktopPointer = extraQueryParameters.contains(QStringLiteral("&sunshineDesktopPointer=1")) &&
                           getXmlString(response, "SunshineDesktopPointer") == QStringLiteral("1");
+    }
+    if (desktopRelative) {
+        *desktopRelative = desktopPointer && *desktopPointer &&
+                           getXmlString(response, "SunshineDesktopRelative") == QStringLiteral("1");
     }
 }
 

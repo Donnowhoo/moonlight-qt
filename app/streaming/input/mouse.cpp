@@ -7,10 +7,12 @@
 #ifdef Q_OS_WIN32
 #include <SDL_syswm.h>
 extern "C" int LiDesktopCursor(int local);
+extern "C" int LiDesktopRelative(short dx, short dy, int* depth);
 extern "C" int LiDesktopPosition(short x, short y, short width, short height, int hover, int* depth, int* merged);
 
-void SdlInputHandler::enableDesktopPointer()
+void SdlInputHandler::enableDesktopPointer(bool orderedRelative)
 {
+    m_DesktopRelative = orderedRelative;
     m_DesktopPointer = m_LocalPreferred = m_AbsoluteMouseMode = true;
     m_PointerLastLog = SDL_GetTicks();
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Desktop pointer v1 negotiated");
@@ -84,9 +86,11 @@ void SdlInputHandler::reportPointer(bool force)
     const bool valid = !force && LiGetEstimatedRttInfo(&rtt, &variance);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "Desktop pointer client: samples=%u merged=%u eventAvgMs=%.2f eventMaxMs=%u overFrame=%u "
-                "offerMaxUs=%u pendingMax=%u errors=%u rttValid=%d rttMs=%u varianceMs=%u",
+                "offerMaxUs=%u pendingMax=%u errors=%u rttValid=%d rttMs=%u varianceMs=%u "
+                "relative=%d local=%d eventP50Ms=%u eventP95Ms=%u eventP99Ms=%u",
                 stats.samples, stats.skipped, double(stats.total) / (std::max)(1u, stats.samples), stats.peak,
-                stats.overFrame, stats.enqueueUs, stats.depth, stats.errors, int(valid), rtt, variance);
+                stats.overFrame, stats.enqueueUs, stats.depth, stats.errors, int(valid), rtt, variance,
+                int(!m_AbsoluteMouseMode), int(m_LocalActive), stats.percentile(50), stats.percentile(95), stats.percentile(99));
     stats = {};
     m_PointerLastLog = now;
 }
@@ -250,6 +254,39 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
     Uint32 stamp = event->timestamp;
     unsigned skipped = 0;
     if (m_DesktopPointer && !m_PointerFocused) return;
+    if (m_DesktopRelative && !m_AbsoluteMouseMode) {
+        // The head of the queue is the only possible merge candidate.
+        while (!m_PointerButtons && !event->state && skipped < 64 &&
+               SDL_PeepEvents(&nextEvent, 1, SDL_PEEKEVENT, SDL_FIRSTEVENT, SDL_LASTEVENT) == 1 &&
+               nextEvent.type == SDL_MOUSEMOTION &&
+               DesktopMouse::canMerge(event->windowID, event->which, event->state,
+                                      nextEvent.motion.windowID, nextEvent.motion.which,
+                                      nextEvent.motion.state, skipped) &&
+               DesktopMouse::combineDelta(xrel, yrel, nextEvent.motion.xrel, nextEvent.motion.yrel) &&
+               SDL_PeepEvents(&nextEvent, 1, SDL_GETEVENT, SDL_MOUSEMOTION, SDL_MOUSEMOTION) == 1) {
+            xrel += nextEvent.motion.xrel;
+            yrel += nextEvent.motion.yrel;
+            ++skipped;
+        }
+        if (!xrel && !yrel) return;
+        const auto now = SDL_GetTicks();
+        const auto begin = LiGetMicroseconds();
+        int depth = 0;
+        bool ok = true;
+        while (xrel || yrel) {
+            const short dx = DesktopMouse::deltaPart(xrel);
+            const short dy = DesktopMouse::deltaPart(yrel);
+            if (LiDesktopRelative(dx, dy, &depth) != 0) {
+                ok = false;
+                break;
+            }
+            xrel -= dx;
+            yrel -= dy;
+        }
+        m_PointerStats.record(now, stamp, skipped, unsigned(depth), unsigned(LiGetMicroseconds() - begin), !ok);
+        reportPointer(false);
+        return;
+    }
     if (m_DesktopPointer && m_AbsoluteMouseMode) {
         // A filtered GETEVENT would reach past queued clicks, wheels and focus changes.
         // Only collapse a contiguous run of hovers on the same surface and device.
