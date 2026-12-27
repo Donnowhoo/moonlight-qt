@@ -2149,6 +2149,13 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     // Flip stats windows roughly every second
     const auto nowUs = LiGetMicroseconds();
 #ifdef Q_OS_WIN
+    const int transitBudget = Session::get()->desktopTransitBudgetKbps();
+    if (transitBudget > 0 && du->fullLength > 0 &&
+            m_DesktopTransit.frame(du->rtpTimestamp, du->receiveTimeUs, du->frameHostProcessingLatency,
+                                   du->fullLength, transitBudget, nowUs) &&
+            Session::get()->desktopPressureBudgetKbps() > 0 && m_DesktopTransit.permit(nowUs) && LiDesktopPressure() == 0) {
+        ++m_DesktopTransit.fastOffers;
+    }
     if (Session::get()->singlePacingRequested() && du->enqueueTimeUs && nowUs >= du->enqueueTimeUs) {
         m_MaxQueueUs = (std::max)(m_MaxQueueUs, static_cast<uint64_t>(nowUs - du->enqueueTimeUs));
     }
@@ -2191,12 +2198,15 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
             m_DesktopWindowBytes = 0;
             const int budget = Session::get()->desktopPressureBudgetKbps();
             const unsigned rtt = m_GlobalVideoStats.lastRtt;
-            const bool queued = m_DesktopPressure.observe(rtt, mbps, budget, elapsedUs) && LiDesktopPressure() == 0;
+            const bool queued = m_DesktopPressure.observe(rtt, mbps, budget, elapsedUs) &&
+                                m_DesktopTransit.permit(nowUs) && LiDesktopPressure() == 0;
             if (m_DesktopRtt.add(rtt, queued)) {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "Desktop RTT windows=%u valid=%u p50Ms=%u p95Ms=%u lastVideoMbps=%.2f negotiated=%d offered=%u",
+                            "Desktop RTT windows=%u valid=%u p50Ms=%u p95Ms=%u lastVideoMbps=%.2f negotiated=%d offered=%u transitWindows=%u transitPeakUs=%u fastOffers=%u",
                             m_DesktopRtt.windows, m_DesktopRtt.valid, m_DesktopRtt.p50, m_DesktopRtt.p95,
-                            mbps, int(budget > 0), m_DesktopRtt.offered);
+                            mbps, int(budget > 0), m_DesktopRtt.offered,
+                            m_DesktopTransit.windows, m_DesktopTransit.peakUs, m_DesktopTransit.fastOffers);
+                m_DesktopTransit.windows = m_DesktopTransit.peakUs = m_DesktopTransit.fastOffers = 0;
             }
         }
         if (Session::get()->singlePacingRequested() && nowUs >= m_NextRecoveryLogUs &&

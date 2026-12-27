@@ -8,6 +8,48 @@
 int main()
 {
     using namespace SpanTransport;
+    assert(desktopStartKbps(53000, true, true, false, false) == 45050);
+    assert(desktopStartKbps(32000, true, true, false, false) == 30000);
+    for (int b : {0, 5000, 30000, 53000, 150000, 1000000}) {
+        assert(desktopStartKbps(b, false, true, false, false) == b);
+        assert(desktopStartKbps(b, true, false, false, false) == b);
+        assert(desktopStartKbps(b, true, true, true, false) == b);
+        assert(desktopStartKbps(b, true, true, false, true) == b);
+        if (b <= 30000) assert(desktopStartKbps(b, true, true, false, false) == b);
+    }
+    // A fixed high one-way delay, clock drift, encoding fluctuations, low
+    // traffic and a single delayed packet must not request a rate reduction.
+    for (unsigned fps : {30u, 60u, 120u, 144u, 240u}) {
+        for (int scenario = 0; scenario < 7; ++scenario) {
+            DesktopTransit transit;
+            unsigned first = 0;
+            for (unsigned frame = 0; frame < 6 * fps; ++frame) {
+                const auto time = frame * 1000000ULL / fps;
+                const unsigned host = 25 + frame % 7;
+                const unsigned lag = scenario == 0 ? 110000 :
+                        scenario == 1 ? (frame == fps ? 2800 : 0) :
+                        scenario == 2 ? static_cast<unsigned>(time / 5000) :
+                        static_cast<unsigned>(time / 25);
+                const auto arrival = 1000000 + time + lag + host * 100;
+                const auto timestamp = 0xffff8000u + frame * 90000u / fps;
+                bool advise = transit.frame(timestamp, arrival, host, scenario == 3 ? 1500 : 4500000 / fps,
+                                            scenario == 4 ? 0 : 53000, arrival + (scenario == 5 ? 95000 : 2000));
+                if (advise && !first) first = frame;
+            }
+            if (scenario == 6) {
+                assert(first && first <= fps && transit.peakUs >= 8000);
+            } else assert(!first);
+        }
+    }
+    DesktopTransit transit;
+    assert(transit.permit(1000000) && !transit.permit(1799999) && transit.permit(1800000));
+    assert(!transit.frame(12345, 500, 0, 1000, 53000, 600));
+    assert(!transit.frame(12345, 500, 20, 1000, 53000, 450));
+    assert(!transit.frame(12345, 500, 20, 1000, 53000, 600));
+    assert(!transit.frame(12344, 1500, 20, 1000, 53000, 1600));
+    assert(!transit.frame(12344, 900000, 20, 1000, 53000, 910000));
+    assert(!transit.windows && !transit.peakUs);
+    std::cout << "PASS arrival trend, rollover, fixed RTT, low load, stalls, old host and manual overrides\n";
     DesktopPressure signal;
     for (unsigned i = 0; i < 1000; ++i) {
         assert(!signal.observe(120, 40, 53000, 1000000));

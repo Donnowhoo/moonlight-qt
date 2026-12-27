@@ -1897,6 +1897,18 @@ bool Session::startConnectionAsync()
                                                                          false);
     }
 
+#ifdef Q_OS_WIN
+    if (m_SinglePacing && m_SpanAutomatic && m_DesktopRelative && !m_DesktopPressure &&
+            m_StreamConfig.bitrate > 30000) {
+        const bool wiredLan = !m_Preferences->packetSize && m_StreamConfig.streamingRemotely == STREAM_CFG_LOCAL &&
+                SpanTransport::ethernetKbps(QHostAddress(QString::fromUtf8(hostnameStr))) > 0;
+        const int original = m_StreamConfig.bitrate;
+        m_StreamConfig.bitrate = SpanTransport::desktopStartKbps(original, m_SpanAutomatic, m_DesktopRelative,
+                                                               m_DesktopPressure, wiredLan);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Desktop startup headroom: requested=%d target=%d wiredLan=%d",
+                    original, m_StreamConfig.bitrate, int(wiredLan));
+    }
+#endif
     if (m_SpanMode || m_SinglePacing) {
         m_SpanBudgetText = QByteArray(m_SpanMode ? "Dual " : "Single ") + (m_SpanAutomatic ? "auto" : "manual") +
                 " budget " + QByteArray::number(m_StreamConfig.bitrate / 1000.0, 'f', 1) + " Mbps";
