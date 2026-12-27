@@ -14,6 +14,7 @@ extern "C" {
 #include "ffmpeg-renderers/genhwaccel.h"
 
 #ifdef Q_OS_WIN32
+extern "C" int LiDesktopPressure(void);
 #include "ffmpeg-renderers/dxva2.h"
 #include "ffmpeg-renderers/d3d11va.h"
 #endif
@@ -2184,6 +2185,20 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         // Accumulate these values into the global stats
         addVideoStats(m_ActiveWndVideoStats, m_GlobalVideoStats);
 #ifdef Q_OS_WIN
+        if (Session::get()->singlePacingRequested()) {
+            const auto elapsedUs = nowUs - m_ActiveWndVideoStats.measurementStartUs;
+            const double mbps = 8.0 * m_DesktopWindowBytes / elapsedUs;
+            m_DesktopWindowBytes = 0;
+            const int budget = Session::get()->desktopPressureBudgetKbps();
+            const unsigned rtt = m_GlobalVideoStats.lastRtt;
+            const bool queued = m_DesktopPressure.observe(rtt, mbps, budget, elapsedUs) && LiDesktopPressure() == 0;
+            if (m_DesktopRtt.add(rtt, queued)) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "Desktop RTT windows=%u valid=%u p50Ms=%u p95Ms=%u lastVideoMbps=%.2f negotiated=%d offered=%u",
+                            m_DesktopRtt.windows, m_DesktopRtt.valid, m_DesktopRtt.p50, m_DesktopRtt.p95,
+                            mbps, int(budget > 0), m_DesktopRtt.offered);
+            }
+        }
         if (Session::get()->singlePacingRequested() && nowUs >= m_NextRecoveryLogUs &&
                 (m_ActiveWndVideoStats.networkDroppedFrames || m_ActiveWndVideoStats.pacerDroppedFrames)) {
             m_NextRecoveryLogUs = nowUs + 5000000;
@@ -2226,6 +2241,9 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     m_ActiveWndVideoStats.maxHostProcessingLatency = qMax(m_ActiveWndVideoStats.maxHostProcessingLatency, du->frameHostProcessingLatency);
     m_ActiveWndVideoStats.totalHostProcessingLatency += du->frameHostProcessingLatency;
 
+#ifdef Q_OS_WIN
+    if (Session::get()->singlePacingRequested() && du->fullLength > 0) m_DesktopWindowBytes += du->fullLength;
+#endif
     m_ActiveWndVideoStats.receivedFrames++;
     m_ActiveWndVideoStats.totalFrames++;
 

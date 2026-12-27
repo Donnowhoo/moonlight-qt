@@ -174,7 +174,7 @@ public:
              bool persistGameControllersOnDisconnect,
              QString& rtspSessionUrl,
              const QString& extraQueryParameters = QString(), bool* desktopPointer = nullptr,
-             bool* desktopRelative = nullptr);
+             bool* desktopRelative = nullptr, bool* desktopPressure = nullptr);
 
     QVector<NvApp>
     getAppList();

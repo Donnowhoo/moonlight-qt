@@ -7,6 +7,26 @@
 #define DESKTOP_HOVER  0x44545032u
 #define DESKTOP_EXACT  0x44545033u
 #define DESKTOP_RELATIVE 0x44545034u
+#define DESKTOP_PRESSURE 0x44545035u
+
+// One best-effort advisory per loaded sampling window. Do not queue behind
+// pending user input or share its reliable ENet channel.
+int LiDesktopPressure(void) {
+    if (!initialized) return -2;
+    PltLockMutex(&packetQueue.mutex);
+    const bool busy = packetQueue.currentSize != 0 || packetQueue.draining || packetQueue.shutdown;
+    PltUnlockMutex(&packetQueue.mutex);
+    if (busy) return -2;
+    PPACKET_HOLDER holder = allocatePacketHolder(0);
+    if (!holder) return -1;
+    holder->packet.header.size = BE32(4);
+    holder->packet.header.magic = LE32(DESKTOP_PRESSURE);
+    holder->channelId = CTRL_CHANNEL_GENERIC;
+    holder->enetPacketFlags = 0;
+    int result = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
+    if (result != LBQ_SUCCESS) freePacketHolder(holder);
+    return result;
+}
 
 static int offerDesktopPacket(PPACKET_HOLDER holder) {
     holder->channelId = CTRL_CHANNEL_MOUSE;

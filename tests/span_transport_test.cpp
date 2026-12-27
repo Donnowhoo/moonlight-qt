@@ -8,6 +8,34 @@
 int main()
 {
     using namespace SpanTransport;
+    DesktopPressure signal;
+    for (unsigned i = 0; i < 1000; ++i) {
+        assert(!signal.observe(120, 40, 53000, 1000000));
+    }
+    // An isolated low RTT must not make a fixed high baseline look loaded.
+    assert(!signal.observe(3, 40, 53000, 1000000));
+    for (int i = 0; i < 5; ++i) assert(!signal.observe(120, 40, 53000, 1000000));
+    for (int i = 0; i < 5; ++i) assert(!signal.observe(30, 0, 53000, 1000000));
+    assert(!signal.observe(100, 20, 53000, 1000000));
+    assert(!signal.observe(100, 20, 53000, 1000000));
+    assert(!signal.observe(100, 2, 53000, 1000000));
+    assert(!signal.observe(100, 20, 53000, 1000000));
+    assert(!signal.observe(0, 20, 53000, 1000000));
+    assert(!signal.observe(50, 15.9, 53000, 1000000));
+    assert(!signal.observe(51, 16, 53000, 1000000));
+    assert(signal.observe(52, 16, 53000, 1000000));
+    assert(!signal.observe(30, 20, 53000, 1000000));
+    assert(!signal.observe(90, 20, 53000, 1000000));
+    assert(!signal.observe(90, 20, 53000, 1000000));
+    assert(!signal.observe(90, 20, 53000, 1800000));
+    for (int i = 0; i < 1000; ++i) assert(!signal.observe(90, 40, 53000, 1000000));
+    for (int i = 0; i < 1000; ++i) assert(!signal.observe(30 + i % 2 * 120, 40, 0, 1000000));
+    DesktopRtt summary;
+    for (unsigned i = 0; i < 10; ++i) assert(summary.add(9 - i, i == 0) == (i == 9));
+    assert(summary.valid == 9 && summary.offered == 1 && summary.p50 == 5 && summary.p95 == 9);
+    for (int i = 0; i < 10; ++i) assert(summary.add(0, false) == (i == 9));
+    assert(!summary.valid && !summary.p50 && !summary.p95 && !summary.offered);
+    std::cout << "PASS negotiated loaded RTT, warm-up, outlier, gap, idle, manual and periodic stats\n";
     assert(!automaticBudget(true, true) && !automaticBudget(false, false));
     assert(automaticBudget(true, false));
     assert(!*singleRequest(true, false, true));

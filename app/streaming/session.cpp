@@ -1795,6 +1795,9 @@ bool Session::startConnectionAsync()
                 (name.compare(QStringLiteral("Desktop"), Qt::CaseInsensitive) == 0 ||
                  name == QStringLiteral("\ubc14\ud0d5 \ud654\uba74") || name == QStringLiteral("\ubc14\ud0d5\ud654\uba74"))) {
             extraLaunchParameters += QStringLiteral("&sunshineDesktopPointer=1");
+            if (m_SpanAutomatic) {
+                extraLaunchParameters += QStringLiteral("&sunshineDesktopPressure=1");
+            }
         }
     }
 #endif
@@ -1809,7 +1812,7 @@ bool Session::startConnectionAsync()
                       m_InputHandler->getAttachedGamepadMask(),
                       !m_Preferences->multiController,
                       rtspSessionUrl,
-                      extraLaunchParameters, &m_DesktopPointer, &m_DesktopRelative);
+                      extraLaunchParameters, &m_DesktopPointer, &m_DesktopRelative, &m_DesktopPressure);
     } catch (const GfeHttpResponseException& e) {
         emit displayLaunchError(tr("Host returned error: %1").arg(e.toQString()));
         return false;
