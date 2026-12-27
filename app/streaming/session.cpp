@@ -1795,9 +1795,6 @@ bool Session::startConnectionAsync()
                 (name.compare(QStringLiteral("Desktop"), Qt::CaseInsensitive) == 0 ||
                  name == QStringLiteral("\ubc14\ud0d5 \ud654\uba74") || name == QStringLiteral("\ubc14\ud0d5\ud654\uba74"))) {
             extraLaunchParameters += QStringLiteral("&sunshineDesktopPointer=1");
-            if (m_SpanAutomatic) {
-                extraLaunchParameters += QStringLiteral("&sunshineDesktopPressure=1");
-            }
         }
     }
 #endif
@@ -1812,7 +1809,7 @@ bool Session::startConnectionAsync()
                       m_InputHandler->getAttachedGamepadMask(),
                       !m_Preferences->multiController,
                       rtspSessionUrl,
-                      extraLaunchParameters, &m_DesktopPointer, &m_DesktopRelative, &m_DesktopPressure);
+                      extraLaunchParameters, &m_DesktopPointer, &m_DesktopRelative);
     } catch (const GfeHttpResponseException& e) {
         emit displayLaunchError(tr("Host returned error: %1").arg(e.toQString()));
         return false;
@@ -1897,18 +1894,6 @@ bool Session::startConnectionAsync()
                                                                          false);
     }
 
-#ifdef Q_OS_WIN
-    if (m_SinglePacing && m_SpanAutomatic && m_DesktopRelative && !m_DesktopPressure &&
-            m_StreamConfig.bitrate > 30000) {
-        const bool wiredLan = !m_Preferences->packetSize && m_StreamConfig.streamingRemotely == STREAM_CFG_LOCAL &&
-                SpanTransport::ethernetKbps(QHostAddress(QString::fromUtf8(hostnameStr))) > 0;
-        const int original = m_StreamConfig.bitrate;
-        m_StreamConfig.bitrate = SpanTransport::desktopStartKbps(original, m_SpanAutomatic, m_DesktopRelative,
-                                                               m_DesktopPressure, wiredLan);
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Desktop startup headroom: requested=%d target=%d wiredLan=%d",
-                    original, m_StreamConfig.bitrate, int(wiredLan));
-    }
-#endif
     if (m_SpanMode || m_SinglePacing) {
         m_SpanBudgetText = QByteArray(m_SpanMode ? "Dual " : "Single ") + (m_SpanAutomatic ? "auto" : "manual") +
                 " budget " + QByteArray::number(m_StreamConfig.bitrate / 1000.0, 'f', 1) + " Mbps";

@@ -117,10 +117,7 @@ private:
     BandwidthTracker m_BwTracker;
 #ifdef Q_OS_WIN
     SpanTransport::DesktopBacklog m_DesktopBacklog;
-    SpanTransport::DesktopPressure m_DesktopPressure;
-    SpanTransport::DesktopTransit m_DesktopTransit;
     SpanTransport::DesktopRtt m_DesktopRtt;
-    uint64_t m_DesktopWindowBytes = 0;
     uint64_t m_NextRecoveryLogUs = 0;
     uint64_t m_NextDisplayLogUs = 0;
     uint64_t m_MaxQueueUs = 0;

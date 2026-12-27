@@ -1,30 +1,41 @@
 // Keep the pinned upstream submodule pristine. This Windows translation unit
 // extends its private send queue using the same locking and packet ownership.
+#include "moonlight-common-c/src/Limelight-internal.h"
+#include "DesktopBurst.h"
+
+// Only wrap InputStream's send calls. The pinned control stream continues
+// to own packet encoding, reliability, queue backpressure and the socket.
+static int sendDesktopInput(unsigned char* data, int length, uint8_t channel, uint32_t flags, bool moreData);
+#define sendInputPacketOnControlStream sendDesktopInput
 #include "moonlight-common-c/src/InputStream.c"
+#undef sendInputPacketOnControlStream
 
 #define DESKTOP_REMOTE 0x44545030u
 #define DESKTOP_LOCAL  0x44545031u
 #define DESKTOP_HOVER  0x44545032u
 #define DESKTOP_EXACT  0x44545033u
 #define DESKTOP_RELATIVE 0x44545034u
-#define DESKTOP_PRESSURE 0x44545035u
 
-// One best-effort advisory per loaded sampling window. Do not queue behind
-// pending user input or share its reliable ENet channel.
-int LiDesktopPressure(void) {
-    if (!initialized) return -2;
-    PltLockMutex(&packetQueue.mutex);
-    const bool busy = packetQueue.currentSize != 0 || packetQueue.draining || packetQueue.shutdown;
-    PltUnlockMutex(&packetQueue.mutex);
-    if (busy) return -2;
-    PPACKET_HOLDER holder = allocatePacketHolder(0);
-    if (!holder) return -1;
-    holder->packet.header.size = BE32(4);
-    holder->packet.header.magic = LE32(DESKTOP_PRESSURE);
-    holder->channelId = CTRL_CHANNEL_GENERIC;
-    holder->enetPacketFlags = 0;
-    int result = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
-    if (result != LBQ_SUCCESS) freePacketHolder(holder);
+static int sendDesktopInput(unsigned char* data, int length, uint8_t channel, uint32_t flags, bool moreData) {
+    // One counter per input sender, including after a disconnect and reconnect.
+#ifdef _MSC_VER
+    static __declspec(thread) unsigned pending;
+#else
+    static _Thread_local unsigned pending;
+#endif
+    bool motion = false;
+    if (moreData && encryptedControlStream && channel == CTRL_CHANNEL_MOUSE &&
+            (length == sizeof(NV_ABS_MOUSE_MOVE_PACKET) || length == sizeof(NV_REL_MOUSE_MOVE_PACKET))) {
+        NV_INPUT_HEADER header;
+        memcpy(&header, data, sizeof(header));
+        motion = header.magic == LE32(DESKTOP_RELATIVE) || header.magic == LE32(DESKTOP_HOVER) ||
+                 header.magic == LE32(DESKTOP_EXACT);
+    }
+    const int result = sendInputPacketOnControlStream(data, length, channel, flags, moreData);
+    if (desktopFlushDue(&pending, motion, moreData, result)) {
+        // Non-waiting flush, unlike forcing a reliable send through the retry loop.
+        flushInputOnControlStream();
+    }
     return result;
 }
 

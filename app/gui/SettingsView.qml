@@ -733,7 +733,7 @@ Flickable {
                     wrapMode: Text.Wrap
                     font.pointSize: 10
                     text: StreamingPreferences.autoAdjustBitrate
-                          ? qsTr("한 화면 자동 · 바탕 화면에서 지연이 커지면 지원하는 Sunshine이 전송량을 낮추고 안정되면 복원합니다. 일부 이전 버전은 처음부터 최대 15% 낮춰 연결합니다. 슬라이더를 움직이면 수동으로 바뀝니다.")
+                          ? qsTr("한 화면 자동 · 지원하는 Sunshine에서 영상 손실이 계속되면 전송량을 낮추고 안정되면 복원합니다. 슬라이더를 움직이면 수동으로 바뀝니다.")
                           : qsTr("한 화면 수동 · 지정한 전송량을 유지합니다. 자동 조절을 켜려면 기본값을 누르세요.")
                 }
 
